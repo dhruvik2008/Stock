@@ -231,11 +231,16 @@
                         <button class="btn-add" onclick="openAddDesignModal()"><i class="fa fa-plus"></i> Add New
                             Design</button>
                     </div>
-                    <!-- Search Bar -->
-                    <div style="padding:0 16px 12px;display:flex;align-items:center;margin-top:-8px;">
-                        <div style="background:#fff;border-radius:4px;padding:8px 12px;flex:1;display:flex;align-items:center;border:1px solid #ddd;">
+                    <!-- Search & Filter Bar -->
+                    <div class="designs-toolbar">
+                        <div class="designs-search-box">
                             <i class="fa fa-search" style="color:#888;"></i>
                             <input type="text" id="designsSearchInput" placeholder="Search Designs..." oninput="debouncedRenderDesignsTable()" style="border:none;outline:none;width:100%;margin-left:8px;font-size:14px;" />
+                        </div>
+                        <div class="designs-filter-group">
+                            <button type="button" class="designs-filter-btn active" data-filter="all" onclick="setDesignMarkFilter('all', this)">All <span id="designsCountAll">(0)</span></button>
+                            <button type="button" class="designs-filter-btn" data-filter="vendor" onclick="setDesignMarkFilter('vendor', this)">Vendor <span id="designsCountVendor">(0)</span></button>
+                            <button type="button" class="designs-filter-btn" data-filter="portal" onclick="setDesignMarkFilter('portal', this)">Portal <span id="designsCountPortal">(0)</span></button>
                         </div>
                     </div>
                     <div id="designsGrid" class="designs-grid">
@@ -673,7 +678,23 @@
                         <i class="fa fa-sync-alt" style="cursor:pointer" onclick="renderLowStockAlert()"></i>
                     </div>
 
-                    <div style="padding:16px;" id="lowStockResults">
+                    <div style="padding:16px 16px 0 16px;">
+                        <div class="vp-section-toolbar">
+                            <div class="vp-section-tabs" id="lowStockAlertSectionTabs">
+                                <button type="button" class="vp-section-tab active" data-vp="all" onclick="setLowStockAlertSectionTab('all', this)">
+                                    <i class="fa fa-layer-group"></i> All <span id="lsaCountAll">(0)</span>
+                                </button>
+                                <button type="button" class="vp-section-tab" data-vp="vendor" onclick="setLowStockAlertSectionTab('vendor', this)">
+                                    <i class="fa fa-store"></i> Vendor <span id="lsaCountVendor">(0)</span>
+                                </button>
+                                <button type="button" class="vp-section-tab" data-vp="portal" onclick="setLowStockAlertSectionTab('portal', this)">
+                                    <i class="fa fa-globe"></i> Portal <span id="lsaCountPortal">(0)</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="padding:0 16px 16px 16px;" id="lowStockResults">
                         <!-- Results will be rendered here -->
                         <div style="text-align:center;color:#888;margin-top:50px;">
                             <i class="fa fa-exclamation-triangle fa-3x" style="margin-bottom:15px;color:#ddd;"></i>
@@ -707,6 +728,20 @@
 
                     <!-- Summary KPI Cards -->
                     <div style="padding:16px 20px 0 20px;">
+                        <div class="vp-section-toolbar">
+                            <div class="vp-section-tabs" id="minLowStockSectionTabs">
+                                <button type="button" class="vp-section-tab active" data-vp="all" onclick="setMinStockSectionTab('all', this)">
+                                    <i class="fa fa-layer-group"></i> All Sections <span id="mlsTabCountAll">(0)</span>
+                                </button>
+                                <button type="button" class="vp-section-tab" data-vp="vendor" onclick="setMinStockSectionTab('vendor', this)">
+                                    <i class="fa fa-store"></i> Vendor <span id="mlsTabCountVendor">(0)</span>
+                                </button>
+                                <button type="button" class="vp-section-tab" data-vp="portal" onclick="setMinStockSectionTab('portal', this)">
+                                    <i class="fa fa-globe"></i> Portal <span id="mlsTabCountPortal">(0)</span>
+                                </button>
+                            </div>
+                        </div>
+
                         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:16px;margin-bottom:16px;" id="minLowStockKpis">
                             <!-- Dynamic KPI summary rendered here -->
                         </div>
@@ -1768,6 +1803,24 @@
 
                 <div class="form-field underline-field">
                     <input type="text" id="dSize" placeholder="Size" class="field-input" />
+                </div>
+
+                <!-- Mark As Vendor / Portal -->
+                <div class="vp-modal-row">
+                    <div class="vp-modal-label">
+                        <strong>Mark As</strong>
+                        <span>Default: Vendor</span>
+                    </div>
+                    <input type="hidden" id="dMarkAs" value="vendor" />
+                    <div id="modalMarkAsToggle" class="vp-slide-toggle vp-slide-toggle--modal" role="group" aria-label="Mark Design as Vendor or Portal">
+                        <span class="vp-slide-thumb"></span>
+                        <button type="button" class="vp-slide-opt active" data-val="vendor" onclick="setModalMarkAs('vendor')">
+                            <i class="fa fa-store"></i> Vendor
+                        </button>
+                        <button type="button" class="vp-slide-opt" data-val="portal" onclick="setModalMarkAs('portal')">
+                            <i class="fa fa-globe"></i> Portal
+                        </button>
+                    </div>
                 </div>
 
 
