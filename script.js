@@ -1060,18 +1060,23 @@ async function setCardMarkAs(id, targetValue, btnEl, event) {
     applySlideToggleUI(toggleEl, nextVal);
     updateDesignFilterCounts();
 
+    let savedToDb = false;
     try {
         if (typeof VastraDB.saveItem === 'function') {
             await VastraDB.saveItem(d);
+            savedToDb = true;
         } else {
             await VastraDB.saveAll(designs);
+            savedToDb = true;
         }
     } catch (dbErr) {
         console.error("IndexedDB Save Failed (markAs):", dbErr);
     }
 
     try {
-        localStorage.setItem('vastra_designs', JSON.stringify(designs));
+        if (!savedToDb) {
+            localStorage.setItem('vastra_designs', JSON.stringify(designs));
+        }
         localStorage.setItem('vastra_designs_updatedAt', Date.now());
     } catch (storageErr) {
         console.warn("LocalStorage quota warning (markAs):", storageErr);
@@ -5595,7 +5600,7 @@ function renderLowStockAlert() {
 
         renderLowStockAlertCards();
         if (lowStockList.length > 0) showToast(`Found ${lowStockList.length} designs with low stock.`);
-    }, 500);
+    }, 30);
 }
 
 function buildLowStockAlertGroupHTML(title, type, items) {
@@ -5843,7 +5848,7 @@ function renderMinLowStock() {
         if (lowStockItems.length > 0) {
             showToast(`Found ${lowStockItems.length} designs in Low Stock.`);
         }
-    }, 300);
+    }, 30);
 }
 
 function buildMinLowStockGroupHTML(title, type, items) {
