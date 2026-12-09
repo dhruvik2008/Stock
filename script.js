@@ -934,7 +934,7 @@ async function saveDesign() {
             minOrder: document.getElementById('dMinOrder').value.trim() || '–',
             setWise: document.getElementById('dSetWise').checked,
             outOfStock: document.getElementById('dOutOfStock').checked,
-            markAs: (document.getElementById('dMarkAs')?.value === 'portal') ? 'portal' : 'vendor',
+            markAs: normalizeMarkAsValue(document.getElementById('dMarkAs')?.value),
             sample: document.getElementById('dSample').value.trim() || '–',
             imgSrc: imgSrc,
             createdBy: localStorage.getItem('vastra_currentUser') || 'Admin',
@@ -992,25 +992,46 @@ async function saveDesign() {
     }
 }
 
-// ── VENDOR / PORTAL MARKING ──────────────────────
+// ── VENDOR / PORTAL / PREMIUM PORTAL MARKING ─────
 let currentDesignMarkFilter = 'all';
 
+function normalizeMarkAsValue(value) {
+    if (value === 'portal') return 'portal';
+    if (value === 'premium_portal') return 'premium_portal';
+    return 'vendor';
+}
+
+function getMarkAsLabel(value) {
+    const norm = normalizeMarkAsValue(value);
+    if (norm === 'portal') return 'Portal';
+    if (norm === 'premium_portal') return 'Premium Portal';
+    return 'Vendor';
+}
+
+function getMarkAsBadgeMeta(value) {
+    const norm = normalizeMarkAsValue(value);
+    if (norm === 'portal') return { cls: 'vp-type-badge--portal', label: 'PORTAL' };
+    if (norm === 'premium_portal') return { cls: 'vp-type-badge--premium', label: 'PREMIUM PORTAL' };
+    return { cls: 'vp-type-badge--vendor', label: 'VENDOR' };
+}
+
 function getDesignMarkAs(design) {
-    return (design && design.markAs === 'portal') ? 'portal' : 'vendor';
+    return normalizeMarkAsValue(design ? design.markAs : 'vendor');
 }
 
 function applySlideToggleUI(toggleEl, value) {
     if (!toggleEl) return;
-    const isPortal = value === 'portal';
-    toggleEl.classList.toggle('is-portal', isPortal);
+    const norm = normalizeMarkAsValue(value);
+    toggleEl.classList.toggle('is-portal', norm === 'portal');
+    toggleEl.classList.toggle('is-premium', norm === 'premium_portal');
     toggleEl.querySelectorAll('.vp-slide-opt').forEach(btn => {
         const btnVal = btn.getAttribute('data-val');
-        btn.classList.toggle('active', btnVal === (isPortal ? 'portal' : 'vendor'));
+        btn.classList.toggle('active', btnVal === norm);
     });
 }
 
 function setModalMarkAs(value) {
-    const normalized = value === 'portal' ? 'portal' : 'vendor';
+    const normalized = normalizeMarkAsValue(value);
     const hiddenInput = document.getElementById('dMarkAs');
     if (hiddenInput) hiddenInput.value = normalized;
     applySlideToggleUI(document.getElementById('modalMarkAsToggle'), normalized);
@@ -1027,6 +1048,7 @@ function updateDesignFilterCounts() {
     const seen = new Set();
     let totalCount = 0;
     let portalCount = 0;
+    let premiumPortalCount = 0;
     (designs || []).forEach(d => {
         if (!d || d.deleted) return;
         const key = String(d.name || '').trim().toLowerCase();
@@ -1035,16 +1057,20 @@ function updateDesignFilterCounts() {
             seen.add(key);
         }
         totalCount++;
-        if (getDesignMarkAs(d) === 'portal') portalCount++;
+        const m = getDesignMarkAs(d);
+        if (m === 'portal') portalCount++;
+        else if (m === 'premium_portal') premiumPortalCount++;
     });
-    const vendorCount = totalCount - portalCount;
+    const vendorCount = totalCount - portalCount - premiumPortalCount;
 
     const allEl = document.getElementById('designsCountAll');
     const vendorEl = document.getElementById('designsCountVendor');
     const portalEl = document.getElementById('designsCountPortal');
+    const premiumEl = document.getElementById('designsCountPremiumPortal');
     if (allEl) allEl.textContent = `(${totalCount})`;
     if (vendorEl) vendorEl.textContent = `(${vendorCount})`;
     if (portalEl) portalEl.textContent = `(${portalCount})`;
+    if (premiumEl) premiumEl.textContent = `(${premiumPortalCount})`;
 }
 
 async function setCardMarkAs(id, targetValue, btnEl, event) {
@@ -1052,7 +1078,7 @@ async function setCardMarkAs(id, targetValue, btnEl, event) {
     const d = designs.find(x => x.id === id && !x.deleted);
     if (!d) return;
 
-    const nextVal = targetValue === 'portal' ? 'portal' : 'vendor';
+    const nextVal = normalizeMarkAsValue(targetValue);
     const toggleEl = btnEl ? btnEl.closest('.vp-slide-toggle') : null;
     if (getDesignMarkAs(d) === nextVal) {
         applySlideToggleUI(toggleEl, nextVal);
@@ -1088,7 +1114,7 @@ async function setCardMarkAs(id, targetValue, btnEl, event) {
         console.warn("LocalStorage quota warning (markAs):", storageErr);
     }
 
-    showToast(`Design ${d.name} marked as ${nextVal === 'portal' ? 'Portal' : 'Vendor'}`);
+    showToast(`Design ${d.name} marked as ${getMarkAsLabel(nextVal)}`);
 
     if (currentDesignMarkFilter !== 'all' && currentDesignMarkFilter !== nextVal) {
         setTimeout(() => renderDesignsTable(true), 280);
@@ -1139,8 +1165,8 @@ function deduplicateActiveDesigns(list) {
         const winner = group[0];
         for (let i = 1; i < group.length; i++) {
             const loser = group[i];
-            if (!winner.markAs && loser.markAs === 'portal') {
-                winner.markAs = 'portal';
+            if (!winner.markAs && (loser.markAs === 'portal' || loser.markAs === 'premium_portal')) {
+                winner.markAs = loser.markAs;
                 winner.updatedAt = now;
             }
             loser.deleted = true;
@@ -1187,7 +1213,7 @@ function renderDesignsTable(preserveScroll = true) {
         }
         return true;
     });
-    if (currentDesignMarkFilter === 'vendor' || currentDesignMarkFilter === 'portal') {
+    if (currentDesignMarkFilter === 'vendor' || currentDesignMarkFilter === 'portal' || currentDesignMarkFilter === 'premium_portal') {
         filteredDesigns = filteredDesigns.filter(d => getDesignMarkAs(d) === currentDesignMarkFilter);
     }
     if (query) {
@@ -1242,6 +1268,7 @@ function renderDesignsTable(preserveScroll = true) {
         const catText = d.categories && d.categories.length
             ? d.categories.join(', ') : '';
         const markAs = getDesignMarkAs(d);
+        const toggleClass = markAs === 'portal' ? 'is-portal' : (markAs === 'premium_portal' ? 'is-premium' : '');
 
         card.innerHTML = `
       <button class="design-card-del" onclick="deleteDesign(${d.id});event.stopPropagation();">
@@ -1260,13 +1287,16 @@ function renderDesignsTable(preserveScroll = true) {
         ${(d.size && d.size !== '–') ? `<div style="font-size:10px;color:#888;margin-top:1px;">Size: ${d.size}</div>` : ''}
         ${catText ? `<div class="design-card-cat">${catText}</div>` : ''}
         <div class="design-card-vp" onclick="event.stopPropagation()">
-          <div class="vp-slide-toggle ${markAs === 'portal' ? 'is-portal' : ''}" role="group" aria-label="Mark as Vendor or Portal">
+          <div class="vp-slide-toggle ${toggleClass}" role="group" aria-label="Mark as Vendor, Portal, or Premium Portal">
             <span class="vp-slide-thumb"></span>
-            <button type="button" class="vp-slide-opt ${markAs === 'vendor' ? 'active' : ''}" data-val="vendor" onclick="setCardMarkAs(${d.id}, 'vendor', this, event)">
+            <button type="button" class="vp-slide-opt ${markAs === 'vendor' ? 'active' : ''}" data-val="vendor" onclick="setCardMarkAs(${d.id}, 'vendor', this, event)" title="Vendor">
               <i class="fa fa-store"></i> Vendor
             </button>
-            <button type="button" class="vp-slide-opt ${markAs === 'portal' ? 'active' : ''}" data-val="portal" onclick="setCardMarkAs(${d.id}, 'portal', this, event)">
+            <button type="button" class="vp-slide-opt ${markAs === 'portal' ? 'active' : ''}" data-val="portal" onclick="setCardMarkAs(${d.id}, 'portal', this, event)" title="Portal">
               <i class="fa fa-globe"></i> Portal
+            </button>
+            <button type="button" class="vp-slide-opt ${markAs === 'premium_portal' ? 'active' : ''}" data-val="premium_portal" onclick="setCardMarkAs(${d.id}, 'premium_portal', this, event)" title="Premium Portal">
+              <i class="fa fa-crown"></i> Premium
             </button>
           </div>
         </div>
@@ -5597,12 +5627,15 @@ function renderLowStockAlert() {
 
         const vendorCount = lowStockList.filter(i => i.markAs === 'vendor').length;
         const portalCount = lowStockList.filter(i => i.markAs === 'portal').length;
+        const premiumCount = lowStockList.filter(i => i.markAs === 'premium_portal').length;
         const allEl = document.getElementById('lsaCountAll');
         const vEl = document.getElementById('lsaCountVendor');
         const pEl = document.getElementById('lsaCountPortal');
+        const premEl = document.getElementById('lsaCountPremiumPortal');
         if (allEl) allEl.textContent = `(${lowStockList.length})`;
         if (vEl) vEl.textContent = `(${vendorCount})`;
         if (pEl) pEl.textContent = `(${portalCount})`;
+        if (premEl) premEl.textContent = `(${premiumCount})`;
 
         renderLowStockAlertCards();
         if (lowStockList.length > 0) showToast(`Found ${lowStockList.length} designs with low stock.`);
@@ -5611,18 +5644,21 @@ function renderLowStockAlert() {
 
 function buildLowStockAlertGroupHTML(title, type, items) {
     const isPortal = type === 'portal';
-    const icon = isPortal ? 'fa-globe' : 'fa-store';
+    const isPremium = type === 'premium_portal';
+    const icon = isPremium ? 'fa-crown' : (isPortal ? 'fa-globe' : 'fa-store');
+    const headerCls = isPremium ? 'vp-group-header--premium' : (isPortal ? 'vp-group-header--portal' : 'vp-group-header--vendor');
+    const countCls = isPremium ? 'vp-count-pill--premium' : (isPortal ? 'vp-count-pill--portal' : 'vp-count-pill--vendor');
     const totalReq = items.reduce((sum, itm) => sum + (itm.requirement || 0), 0);
 
     let html = `
         <div class="vp-group-block">
-            <div class="vp-group-header ${isPortal ? 'vp-group-header--portal' : 'vp-group-header--vendor'}">
+            <div class="vp-group-header ${headerCls}">
                 <div class="vp-group-title">
                     <i class="fa ${icon}"></i>
                     <span>${title}</span>
                 </div>
                 <div class="vp-group-meta">
-                    <span class="vp-count-pill ${isPortal ? 'vp-count-pill--portal' : 'vp-count-pill--vendor'}">${items.length} Designs</span>
+                    <span class="vp-count-pill ${countCls}">${items.length} Designs</span>
                     <span class="vp-count-pill vp-count-pill--needed">Order Needed: +${totalReq}</span>
                 </div>
             </div>
@@ -5635,8 +5671,7 @@ function buildLowStockAlertGroupHTML(title, type, items) {
 
     html += `<div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:20px;">`;
     items.forEach(item => {
-        const badgeCls = isPortal ? 'vp-type-badge--portal' : 'vp-type-badge--vendor';
-        const badgeLabel = isPortal ? 'PORTAL' : 'VENDOR';
+        const badgeMeta = getMarkAsBadgeMeta(item.markAs);
         html += `
             <div style="background:#fff;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.08);overflow:hidden;border-left:6px solid #e53935;transition:transform 0.2s;cursor:default;">
                 <div style="padding:16px;display:flex;gap:15px;align-items:center;">
@@ -5646,7 +5681,7 @@ function buildLowStockAlertGroupHTML(title, type, items) {
                     <div style="flex:1;">
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
                             <h4 style="margin:0;color:#1a1a1a;font-size:17px;font-weight:700;">${item.name}</h4>
-                            <span class="vp-type-badge ${badgeCls}">${badgeLabel}</span>
+                            <span class="vp-type-badge ${badgeMeta.cls}">${badgeMeta.label}</span>
                         </div>
                         ${item.size ? `<div style="font-size:13px;color:#666;margin-bottom:4px;">Size: <strong style="color:#333;">${item.size}</strong></div>` : ''}
                         <div style="display:inline-block;background:#fef2f2;color:#ef4444;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:bold;margin-bottom:8px;">LOW STOCK</div>
@@ -5691,6 +5726,7 @@ function renderLowStockAlertCards() {
 
     const vendorItems = lowStockList.filter(i => i.markAs === 'vendor');
     const portalItems = lowStockList.filter(i => i.markAs === 'portal');
+    const premiumItems = lowStockList.filter(i => i.markAs === 'premium_portal');
 
     let html = '';
     if (currentLowStockAlertTab === 'all' || currentLowStockAlertTab === 'vendor') {
@@ -5698,6 +5734,9 @@ function renderLowStockAlertCards() {
     }
     if (currentLowStockAlertTab === 'all' || currentLowStockAlertTab === 'portal') {
         html += buildLowStockAlertGroupHTML('Portal Designs', 'portal', portalItems);
+    }
+    if (currentLowStockAlertTab === 'all' || currentLowStockAlertTab === 'premium_portal') {
+        html += buildLowStockAlertGroupHTML('Premium Portal Designs', 'premium_portal', premiumItems);
     }
     resultsArea.innerHTML = html;
 }
@@ -5854,15 +5893,18 @@ function renderMinLowStock() {
         lowStockItems.sort((a, b) => b.deficit - a.deficit || a.currentStock - b.currentStock);
         window._minLowStockItems = lowStockItems;
 
-        // Update Vendor / Portal section tab counts
+        // Update Vendor / Portal / Premium Portal section tab counts
         const vendorCount = lowStockItems.filter(i => i.markAs === 'vendor').length;
         const portalCount = lowStockItems.filter(i => i.markAs === 'portal').length;
+        const premiumCount = lowStockItems.filter(i => i.markAs === 'premium_portal').length;
         const allTabEl = document.getElementById('mlsTabCountAll');
         const vTabEl = document.getElementById('mlsTabCountVendor');
         const pTabEl = document.getElementById('mlsTabCountPortal');
+        const premTabEl = document.getElementById('mlsTabCountPremiumPortal');
         if (allTabEl) allTabEl.textContent = `(${lowStockItems.length})`;
         if (vTabEl) vTabEl.textContent = `(${vendorCount})`;
         if (pTabEl) pTabEl.textContent = `(${portalCount})`;
+        if (premTabEl) premTabEl.textContent = `(${premiumCount})`;
 
         updateMinLowStockKpis();
         filterMinLowStockCards();
@@ -5875,9 +5917,10 @@ function renderMinLowStock() {
 function buildMinLowStockGroupHTML(title, type, items) {
     const isMinus = type === 'minus';
     const isPortal = type === 'portal';
-    const icon = isMinus ? 'fa-minus-circle' : (isPortal ? 'fa-globe' : 'fa-store');
-    const headerCls = isMinus ? 'vp-group-header--minus' : (isPortal ? 'vp-group-header--portal' : 'vp-group-header--vendor');
-    const countCls = isMinus ? 'vp-count-pill--minus' : (isPortal ? 'vp-count-pill--portal' : 'vp-count-pill--vendor');
+    const isPremium = type === 'premium_portal';
+    const icon = isMinus ? 'fa-minus-circle' : (isPremium ? 'fa-crown' : (isPortal ? 'fa-globe' : 'fa-store'));
+    const headerCls = isMinus ? 'vp-group-header--minus' : (isPremium ? 'vp-group-header--premium' : (isPortal ? 'vp-group-header--portal' : 'vp-group-header--vendor'));
+    const countCls = isMinus ? 'vp-count-pill--minus' : (isPremium ? 'vp-count-pill--premium' : (isPortal ? 'vp-count-pill--portal' : 'vp-count-pill--vendor'));
     const totalDeficit = items.reduce((sum, itm) => sum + (itm.deficit > 0 ? itm.deficit : 0), 0);
     const totalMinusQty = isMinus ? items.reduce((sum, itm) => sum + itm.currentStock, 0) : 0;
 
@@ -5908,9 +5951,7 @@ function buildMinLowStockGroupHTML(title, type, items) {
         const badgeBg = item.isMinusStock ? '#fee2e2' : (isOut ? '#fef2f2' : '#fef3c7');
         const badgeText = item.isMinusStock ? 'MINUS STOCK' : (isOut ? 'OUT OF STOCK' : 'LOW STOCK');
         const borderColor = item.isMinusStock ? '#dc2626' : (isOut ? '#ef4444' : '#d97706');
-        const itemIsPortal = item.markAs === 'portal';
-        const typeBadgeCls = itemIsPortal ? 'vp-type-badge--portal' : 'vp-type-badge--vendor';
-        const typeBadgeLabel = itemIsPortal ? 'PORTAL' : 'VENDOR';
+        const badgeMeta = getMarkAsBadgeMeta(item.markAs);
 
         html += `
             <div style="background:#fff;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,0.06);overflow:hidden;border:1px solid #e2e8f0;border-left:5px solid ${borderColor};display:flex;flex-direction:column;transition:transform 0.15s, box-shadow 0.15s;">
@@ -5922,7 +5963,7 @@ function buildMinLowStockGroupHTML(title, type, items) {
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
                             <h4 style="margin:0;font-size:16px;font-weight:700;color:#1e293b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.name}</h4>
                             <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-                                <span class="vp-type-badge ${typeBadgeCls}">${typeBadgeLabel}</span>
+                                <span class="vp-type-badge ${badgeMeta.cls}">${badgeMeta.label}</span>
                                 <span style="background:${badgeBg};color:${badgeColor};padding:2px 8px;border-radius:4px;font-size:10px;font-weight:700;letter-spacing:0.5px;white-space:nowrap;">${badgeText}</span>
                             </div>
                         </div>
@@ -6018,7 +6059,7 @@ function filterMinLowStockCards() {
     if (currentMinStockFilter === 'minus-stock') {
         const minusTitle = currentMinStockSectionTab === 'all'
             ? 'Minus Stock (< 0)'
-            : `Minus Stock (< 0) — ${currentMinStockSectionTab === 'portal' ? 'Portal' : 'Vendor'}`;
+            : `Minus Stock (< 0) — ${getMarkAsLabel(currentMinStockSectionTab)}`;
         html += buildMinLowStockGroupHTML(minusTitle, 'minus', minusItems);
         resultsArea.innerHTML = html;
         return;
@@ -6027,18 +6068,22 @@ function filterMinLowStockCards() {
     if (minusItems.length > 0) {
         const minusTitle = currentMinStockSectionTab === 'all'
             ? 'Minus Stock (< 0)'
-            : `Minus Stock (< 0) — ${currentMinStockSectionTab === 'portal' ? 'Portal' : 'Vendor'}`;
+            : `Minus Stock (< 0) — ${getMarkAsLabel(currentMinStockSectionTab)}`;
         html += buildMinLowStockGroupHTML(minusTitle, 'minus', minusItems);
     }
 
     const vendorItems = nonMinusItems.filter(i => i.markAs === 'vendor');
     const portalItems = nonMinusItems.filter(i => i.markAs === 'portal');
+    const premiumItems = nonMinusItems.filter(i => i.markAs === 'premium_portal');
 
     if (currentMinStockSectionTab === 'all' || currentMinStockSectionTab === 'vendor') {
         html += buildMinLowStockGroupHTML('Vendor Designs', 'vendor', vendorItems);
     }
     if (currentMinStockSectionTab === 'all' || currentMinStockSectionTab === 'portal') {
         html += buildMinLowStockGroupHTML('Portal Designs', 'portal', portalItems);
+    }
+    if (currentMinStockSectionTab === 'all' || currentMinStockSectionTab === 'premium_portal') {
+        html += buildMinLowStockGroupHTML('Premium Portal Designs', 'premium_portal', premiumItems);
     }
 
     resultsArea.innerHTML = html;
@@ -6065,7 +6110,7 @@ function exportMinLowStockExcel() {
     let csvContent = "Design Name,Type,Size,Rate,Current Stock,Minimum Stock Limit,Deficit / Needed,Status\n";
     items.forEach(itm => {
         const name = (itm.name || '').replace(/"/g, '""');
-        const type = itm.markAs === 'portal' ? 'Portal' : 'Vendor';
+        const type = getMarkAsLabel(itm.markAs);
         const size = (itm.size || '-').replace(/"/g, '""');
         const price = itm.price || '-';
         const curStock = itm.currentStock;
