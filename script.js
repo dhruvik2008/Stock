@@ -475,6 +475,15 @@ function goToDashboard() {
     document.getElementById('dashboardWrapper').style.display = 'flex';
     document.getElementById('navUserName').textContent = user;
 
+    // Reload latest synced data from localStorage in case sync arrived before login
+    try {
+        challans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
+        customers = JSON.parse(localStorage.getItem('vastra_customers') || '[]');
+        agents = JSON.parse(localStorage.getItem('vastra_agents') || '[{"id":1,"name":"Direct","location":"-","agency":"","mobile":"","avatar":null}]');
+        categoryTypes = JSON.parse(localStorage.getItem('vastra_categoryTypes') || '[]');
+        salesReturns = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]');
+    } catch (_) { }
+
     applyPermissions();
     if (user === 'Vishal' || user === 'Piyush') {
         renderPermissionsTable();
@@ -3545,6 +3554,9 @@ function editPack(id) {
 const _originalShowSection = showSection;
 showSection = function (id, el) {
     _originalShowSection(id, el);
+    if (id === 'designsSection') {
+        renderDesignsTable(true);
+    }
     if (id === 'challansSection') {
         challans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
         renderChallanList();
