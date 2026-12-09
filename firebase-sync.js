@@ -96,10 +96,11 @@ function smartMerge(local, remote) {
 
     // For non-array objects (supplier, permissions), just take the newest if available
     if (!Array.isArray(local) || !Array.isArray(remote)) {
-        if (remote.updatedAt && local.updatedAt) {
-            return remote.updatedAt > local.updatedAt ? remote : local;
-        }
-        return remote; // Default to remote if no timestamps
+        const localTime = (local && typeof local === 'object' && local.updatedAt) ? local.updatedAt : 0;
+        const remoteTime = (remote && typeof remote === 'object' && remote.updatedAt) ? remote.updatedAt : 0;
+        if (localTime > remoteTime) return local;
+        if (remoteTime > localTime) return remote;
+        return (remote && typeof remote === 'object' && Object.keys(remote).length > 0) ? remote : local;
     }
 
     const map = new Map();
@@ -228,6 +229,11 @@ function normalizeDesignsArray(raw) {
 
 function hasUnsyncedLocalData(merged, fbData) {
     if (!Array.isArray(merged) || !Array.isArray(fbData)) {
+        if (merged && fbData && typeof merged === 'object' && typeof fbData === 'object') {
+            if (merged.updatedAt && fbData.updatedAt && merged.updatedAt === fbData.updatedAt) {
+                return false;
+            }
+        }
         return JSON.stringify(merged) !== JSON.stringify(fbData);
     }
     if (merged.length !== fbData.length) return true;
