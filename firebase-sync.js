@@ -480,6 +480,8 @@ function refreshUIForKey(key) {
                         if (isSectionVisible('designsSection') && typeof renderDesignsTable === 'function' && !modalOpen) {
                             renderDesignsTable(true); // Preserve scroll position
                         }
+                        if (isSectionVisible('lowStockSection') && typeof renderLowStockAlert === 'function') renderLowStockAlert();
+                        if (isSectionVisible('minLowStockSection') && typeof renderMinLowStock === 'function') renderMinLowStock();
                         if (typeof updateStats === 'function') updateStats();
                     });
                 }
