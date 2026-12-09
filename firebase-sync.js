@@ -60,7 +60,7 @@ function areDesignListsEqual(listA, listB) {
         const a = mapA.get(b.id);
         if (!a) return false;
         if ((a.updatedAt || 0) !== (b.updatedAt || 0)) return false;
-        if (a.name !== b.name || a.price !== b.price || a.deleted !== b.deleted || a.imgSrc !== b.imgSrc || a.size !== b.size || a.hsn !== b.hsn || a.desc !== b.desc) return false;
+        if (a.name !== b.name || a.price !== b.price || a.deleted !== b.deleted || a.imgSrc !== b.imgSrc || a.size !== b.size || a.hsn !== b.hsn || a.desc !== b.desc || (a.markAs || 'vendor') !== (b.markAs || 'vendor')) return false;
         const catA = (a.categories || []).join(',');
         const catB = (b.categories || []).join(',');
         if (catA !== catB) return false;
@@ -72,8 +72,8 @@ function areDesignListsEqual(listA, listB) {
 function updateSyncStatus(status) {
     const el = document.getElementById('syncStatusIndicator');
     if (!el) return;
-    
-    switch(status) {
+
+    switch (status) {
         case 'online':
             el.innerHTML = '<i class="fa fa-cloud" style="color:#4caf50"></i>';
             el.title = 'Connected to Cloud';
@@ -172,14 +172,14 @@ async function pullAndMerge(key) {
         const mergedJSON = JSON.stringify(merged);
         const localJSON = JSON.stringify(localData);
         _lastLocalJSON[key] = mergedJSON;
-        
+
         if (mergedJSON !== localJSON) {
             _suppressFirebaseWrite = true;
             localStorage.setItem(key, mergedJSON);
             _suppressFirebaseWrite = false;
             console.log(`⬇️ Merged ${key} from Cloud`);
             if (typeof refreshUIForKey === 'function') refreshUIForKey(key);
-            
+
             // Note: We don't need to push back here because the listener/transaction logic will handle it if needed
         }
         updateSyncStatus('online');
@@ -203,10 +203,13 @@ async function pullAndMergeDesigns() {
 
         const localDesigns = await VastraDB.getAll();
         const merged = smartMerge(localDesigns, fbData);
+        const deduped = (typeof window.deduplicateActiveDesigns === 'function')
+            ? window.deduplicateActiveDesigns(merged)
+            : { list: merged, changed: false };
         // Sort merged designs numerically
         merged.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
 
-        if (!areDesignListsEqual(localDesigns, merged)) {
+        if (!areDesignListsEqual(localDesigns, merged) || deduped.changed) {
             _suppressFirebaseWrite = true;
             await VastraDB.saveAll(merged);
             _suppressFirebaseWrite = false;
@@ -270,14 +273,18 @@ function startFirebaseListeners() {
 
             const localDesigns = await VastraDB.getAll();
             const merged = smartMerge(localDesigns, fbData);
+            const deduped = (typeof window.deduplicateActiveDesigns === 'function')
+                ? window.deduplicateActiveDesigns(merged)
+                : { list: merged, changed: false };
             merged.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
 
-            if (!areDesignListsEqual(localDesigns, merged)) {
+            if (!areDesignListsEqual(localDesigns, merged) || deduped.changed) {
                 _suppressFirebaseWrite = true;
                 await VastraDB.saveAll(merged);
                 _suppressFirebaseWrite = false;
                 console.log(`✨ Automatic Sync (Merge): vastra_designs`);
                 if (typeof refreshUIForKey === 'function') refreshUIForKey('vastra_designs');
+                if (deduped.changed) window.syncDesignsToFirebaseManual();
             }
         } catch (e) {
             console.error("Listener vastra_designs error:", e);
@@ -308,7 +315,7 @@ function syncToFirebase(key) {
                 const finalData = snapshot.val();
                 const finalJSON = JSON.stringify(finalData);
                 _lastLocalJSON[key] = finalJSON;
-                
+
                 // If cloud had newer/different items that were merged, update local storage
                 if (finalJSON !== localDataRaw) {
                     _suppressFirebaseWrite = true;
@@ -333,11 +340,11 @@ window.syncDesignsToFirebaseManual = async function () {
         try {
             const localDesigns = await VastraDB.getAll();
             const localDataStr = JSON.stringify(localDesigns);
-            
+
             if (localDataStr === _lastLocalJSON['vastra_designs']) return;
 
             updateSyncStatus('syncing');
-            
+
             fbDB.ref(`vastra_shared_data/vastra_designs`).transaction((currentCloudData) => {
                 if (!currentCloudData) return localDesigns;
                 // Convert object form to array if necessary (Firebase RTDB quirk)
@@ -351,7 +358,7 @@ window.syncDesignsToFirebaseManual = async function () {
                     const finalData = snapshot.val();
                     let fbData = finalData;
                     if (!Array.isArray(fbData) && typeof fbData === 'object') fbData = Object.values(fbData);
-                    
+
                     const finalJSON = JSON.stringify(fbData);
                     _lastLocalJSON['vastra_designs'] = finalJSON;
 
@@ -378,7 +385,7 @@ window.syncDesignsToFirebaseManual = async function () {
 function startDeepSyncPoller() {
     setInterval(async () => {
         if (!fbReady || !fbConnected || _suppressFirebaseWrite) return;
-        
+
         console.log('🔄 Deep Sync: Batch verification...');
         updateSyncStatus('syncing');
 
@@ -398,7 +405,7 @@ function startDeepSyncPoller() {
                     const localData = JSON.parse(localStorage.getItem(key) || (key.includes('supplier') ? '{}' : '[]'));
                     const merged = smartMerge(localData, cloudData);
                     const mergedJSON = JSON.stringify(merged);
-                    
+
                     if (mergedJSON !== JSON.stringify(localData)) {
                         _suppressFirebaseWrite = true;
                         localStorage.setItem(key, mergedJSON);
@@ -418,20 +425,24 @@ function startDeepSyncPoller() {
                 let fbData = cloudDesigns;
                 if (!Array.isArray(fbData) && typeof fbData === 'object') fbData = Object.values(fbData);
                 const fbDataStr = JSON.stringify(fbData);
-                
+
                 if (fbDataStr !== _lastCloudJSON['vastra_designs']) {
                     _lastCloudJSON['vastra_designs'] = fbDataStr;
                     const localDesigns = await VastraDB.getAll();
                     const merged = smartMerge(localDesigns, fbData);
+                    const deduped = (typeof window.deduplicateActiveDesigns === 'function')
+                        ? window.deduplicateActiveDesigns(merged)
+                        : { list: merged, changed: false };
                     // Sort numerically
                     merged.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
-                    
-                    if (!areDesignListsEqual(localDesigns, merged)) {
+
+                    if (!areDesignListsEqual(localDesigns, merged) || deduped.changed) {
                         _suppressFirebaseWrite = true;
                         await VastraDB.saveAll(merged);
                         _suppressFirebaseWrite = false;
                         console.log(`⬇️ Batch update applied for vastra_designs`);
                         if (typeof refreshUIForKey === 'function') refreshUIForKey('vastra_designs');
+                        if (deduped.changed) window.syncDesignsToFirebaseManual();
                     }
                 }
             }
@@ -457,13 +468,13 @@ function refreshUIForKey(key) {
                     VastraDB.getAll().then(res => {
                         // Sort designs numerically
                         const newDesigns = res.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
-                        
+
                         // Check if in-memory list changed
                         if (typeof areDesignListsEqual === 'function' && areDesignListsEqual(designs, newDesigns)) {
                             return; // Data has not changed, do not touch DOM or reset scroll!
                         }
                         designs = newDesigns;
-                        
+
                         // Only re-render table if section is visible and modal is NOT open
                         const modalOpen = document.getElementById('addDesignModal')?.style.display === 'flex';
                         if (isSectionVisible('designsSection') && typeof renderDesignsTable === 'function' && !modalOpen) {
