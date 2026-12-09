@@ -299,9 +299,12 @@ function applyPermissions() {
         if (item.el) item.el.style.display = allowed.includes(item.id) ? 'flex' : 'none';
     });
 
-    // Auto-redirect if current section is hidden
-    const currentSectionId = document.querySelector('.page-section:not([style*="display: none"])')?.id;
+    // Auto-redirect if current section is hidden/not permitted
+    const visibleSection = Array.from(document.querySelectorAll('.page-section'))
+        .find(sec => sec.style.display !== 'none');
+    const currentSectionId = visibleSection ? visibleSection.id : null;
     if (currentSectionId && !allowed.includes(currentSectionId)) {
+        if (visibleSection) visibleSection.style.display = 'none';
         const first = allowed[0];
         if (first) {
             const link = menuLinks.find(m => m.id === first)?.el;
@@ -350,14 +353,17 @@ function saveAllPermissions() {
     document.querySelectorAll('.perm-check').forEach(c => {
         if (c.checked) data[c.dataset.role].push(c.dataset.menu);
     });
+    const now = Date.now();
+    data.updatedAt = now;
     localStorage.setItem('vastra_role_permissions', JSON.stringify(data));
     // Also store updatedAt for the whole permissions object
     const meta = JSON.parse(localStorage.getItem('vastra_role_permissions_meta') || '{}');
-    meta.updatedAt = Date.now();
+    meta.updatedAt = now;
     localStorage.setItem('vastra_role_permissions_meta', JSON.stringify(meta));
 
     showToast('Permissions saved successfully! 🔐');
     applyPermissions();
+    renderPermissionsTable();
 }
 
 // ── INDEXED_DB HELPER (For Unlimited Storage) ──
