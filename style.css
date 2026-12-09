@@ -803,6 +803,162 @@ body {
     background: rgba(198, 40, 40, 1);
 }
 
+/* ── DESIGN VENDOR / PORTAL SLIDE TOGGLE ── */
+.designs-toolbar {
+    padding: 0 16px 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: -8px;
+}
+
+.designs-search-box {
+    background: #fff;
+    border-radius: 8px;
+    padding: 8px 12px;
+    flex: 1;
+    min-width: 220px;
+    display: flex;
+    align-items: center;
+    border: 1px solid #ddd;
+}
+
+.designs-filter-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.designs-filter-btn {
+    border: 1px solid #D5DEE9;
+    background: #fff;
+    color: var(--gray-5);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all var(--transition);
+    font-family: inherit;
+}
+
+.designs-filter-btn:hover {
+    border-color: var(--blue);
+    color: var(--blue);
+}
+
+.designs-filter-btn.active {
+    background: var(--blue);
+    border-color: var(--blue);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(21, 101, 192, .25);
+}
+
+.designs-filter-btn[data-filter="portal"].active {
+    background: var(--purple);
+    border-color: var(--purple);
+    box-shadow: 0 2px 8px rgba(106, 27, 154, .25);
+}
+
+.design-card-vp {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--gray-2);
+}
+
+.vp-slide-toggle {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    width: 100%;
+    background: #EEF2F7;
+    border: 1px solid #D5DEE9;
+    border-radius: 999px;
+    padding: 3px;
+    user-select: none;
+    overflow: hidden;
+}
+
+.vp-slide-thumb {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc(50% - 3px);
+    border-radius: 999px;
+    background: linear-gradient(135deg, var(--blue), var(--blue-light));
+    box-shadow: 0 2px 6px rgba(21, 101, 192, .32);
+    transition: transform .26s cubic-bezier(.4, 0, .2, 1), background .26s ease, box-shadow .26s ease;
+    pointer-events: none;
+    z-index: 0;
+}
+
+.vp-slide-toggle.is-portal .vp-slide-thumb {
+    transform: translateX(100%);
+    background: linear-gradient(135deg, #6A1B9A, #8E24AA);
+    box-shadow: 0 2px 6px rgba(106, 27, 154, .32);
+}
+
+.vp-slide-opt {
+    position: relative;
+    z-index: 1;
+    border: none;
+    background: transparent;
+    padding: 5px 6px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--gray-5);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: color .22s ease;
+    white-space: nowrap;
+    font-family: inherit;
+    line-height: 1.2;
+}
+
+.vp-slide-opt.active {
+    color: #fff;
+}
+
+.vp-modal-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--gray-2);
+    margin-bottom: 10px;
+}
+
+.vp-modal-label strong {
+    display: block;
+    font-size: 14px;
+    color: var(--text);
+}
+
+.vp-modal-label span {
+    display: block;
+    font-size: 11px;
+    color: var(--gray-4);
+    margin-top: 2px;
+}
+
+.vp-slide-toggle--modal {
+    width: 190px;
+    flex-shrink: 0;
+}
+
+.vp-slide-toggle--modal .vp-slide-opt {
+    padding: 7px 10px;
+    font-size: 12px;
+}
+
 /* Responsive */
 @media (max-width: 1100px) {
     .designs-grid {
@@ -2771,4 +2927,170 @@ input[type=number] {
     color: #fff;
     border-color: #d97706;
     box-shadow: 0 2px 4px rgba(217, 119, 6, 0.25);
+}
+
+/* ══ Vendor / Portal Section Split Styles (Low Stock & Low Stock Alert) ══ */
+.vp-section-toolbar {
+    background: #fff;
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+    border: 1px solid #e2e8f0;
+    margin-bottom: 16px;
+}
+
+.vp-section-tabs {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.vp-section-tab {
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #475569;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.2s ease;
+    font-family: 'Inter', sans-serif;
+}
+
+.vp-section-tab:hover {
+    background: #eef2f7;
+    color: #1e293b;
+}
+
+.vp-section-tab.active {
+    background: #1e293b;
+    color: #fff;
+    border-color: #1e293b;
+    box-shadow: 0 2px 6px rgba(30, 41, 59, 0.2);
+}
+
+.vp-section-tab[data-vp="vendor"].active {
+    background: var(--blue);
+    border-color: var(--blue);
+    box-shadow: 0 2px 8px rgba(21, 101, 192, 0.28);
+}
+
+.vp-section-tab[data-vp="portal"].active {
+    background: var(--purple);
+    border-color: var(--purple);
+    box-shadow: 0 2px 8px rgba(106, 27, 154, 0.28);
+}
+
+.vp-group-block {
+    margin-bottom: 24px;
+}
+
+.vp-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    margin-bottom: 14px;
+    border: 1px solid #e2e8f0;
+}
+
+.vp-group-header--vendor {
+    background: linear-gradient(90deg, #eff6ff 0%, #ffffff 100%);
+    border-left: 5px solid var(--blue);
+}
+
+.vp-group-header--portal {
+    background: linear-gradient(90deg, #faf5ff 0%, #ffffff 100%);
+    border-left: 5px solid var(--purple);
+}
+
+.vp-group-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 16px;
+    font-weight: 800;
+    color: #1e293b;
+}
+
+.vp-group-header--vendor .vp-group-title i {
+    color: var(--blue);
+}
+
+.vp-group-header--portal .vp-group-title i {
+    color: var(--purple);
+}
+
+.vp-group-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.vp-count-pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.vp-count-pill--vendor {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+.vp-count-pill--portal {
+    background: #f3e8ff;
+    color: #6b21a8;
+}
+
+.vp-count-pill--needed {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.vp-type-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+}
+
+.vp-type-badge--vendor {
+    background: #dbeafe;
+    color: #1d4ed8;
+}
+
+.vp-type-badge--portal {
+    background: #f3e8ff;
+    color: #7e22ce;
+}
+
+.vp-empty-section {
+    background: #fff;
+    border: 1px dashed #cbd5e1;
+    border-radius: 10px;
+    padding: 22px 16px;
+    text-align: center;
+    color: #64748b;
+    font-size: 13px;
 }
