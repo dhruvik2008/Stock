@@ -241,6 +241,7 @@
                             <button type="button" class="designs-filter-btn active" data-filter="all" onclick="setDesignMarkFilter('all', this)">All <span id="designsCountAll">(0)</span></button>
                             <button type="button" class="designs-filter-btn" data-filter="vendor" onclick="setDesignMarkFilter('vendor', this)">Vendor <span id="designsCountVendor">(0)</span></button>
                             <button type="button" class="designs-filter-btn" data-filter="portal" onclick="setDesignMarkFilter('portal', this)">Portal <span id="designsCountPortal">(0)</span></button>
+                            <button type="button" class="designs-filter-btn" data-filter="premium_portal" onclick="setDesignMarkFilter('premium_portal', this)">Premium Portal <span id="designsCountPremiumPortal">(0)</span></button>
                         </div>
                     </div>
                     <div id="designsGrid" class="designs-grid">
@@ -690,6 +691,9 @@
                                 <button type="button" class="vp-section-tab" data-vp="portal" onclick="setLowStockAlertSectionTab('portal', this)">
                                     <i class="fa fa-globe"></i> Portal <span id="lsaCountPortal">(0)</span>
                                 </button>
+                                <button type="button" class="vp-section-tab" data-vp="premium_portal" onclick="setLowStockAlertSectionTab('premium_portal', this)">
+                                    <i class="fa fa-crown"></i> Premium Portal <span id="lsaCountPremiumPortal">(0)</span>
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -739,10 +743,13 @@
                                 <button type="button" class="vp-section-tab" data-vp="portal" onclick="setMinStockSectionTab('portal', this)">
                                     <i class="fa fa-globe"></i> Portal <span id="mlsTabCountPortal">(0)</span>
                                 </button>
+                                <button type="button" class="vp-section-tab" data-vp="premium_portal" onclick="setMinStockSectionTab('premium_portal', this)">
+                                    <i class="fa fa-crown"></i> Premium Portal <span id="mlsTabCountPremiumPortal">(0)</span>
+                                </button>
                             </div>
                         </div>
 
-                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:16px;margin-bottom:16px;" id="minLowStockKpis">
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:14px;margin-bottom:16px;" id="minLowStockKpis">
                             <!-- Dynamic KPI summary rendered here -->
                         </div>
 
@@ -755,6 +762,7 @@
                             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                                 <span style="font-size:13px;color:#64748b;font-weight:500;">Filter:</span>
                                 <button class="min-stock-filter-btn active" data-filter="all" onclick="setMinStockFilter('all', this)">All Low Stock</button>
+                                <button class="min-stock-filter-btn" data-filter="minus-stock" onclick="setMinStockFilter('minus-stock', this)">Minus Stock (< 0) <span id="mlsMinusCount">(0)</span></button>
                                 <button class="min-stock-filter-btn" data-filter="below-min" onclick="setMinStockFilter('below-min', this)">Below Min Qty</button>
                                 <button class="min-stock-filter-btn" data-filter="out-of-stock" onclick="setMinStockFilter('out-of-stock', this)">Out of Stock (<= 0)</button>
                             </div>
@@ -1812,13 +1820,16 @@
                         <span>Default: Vendor</span>
                     </div>
                     <input type="hidden" id="dMarkAs" value="vendor" />
-                    <div id="modalMarkAsToggle" class="vp-slide-toggle vp-slide-toggle--modal" role="group" aria-label="Mark Design as Vendor or Portal">
+                    <div id="modalMarkAsToggle" class="vp-slide-toggle vp-slide-toggle--modal" role="group" aria-label="Mark Design as Vendor, Portal, or Premium Portal">
                         <span class="vp-slide-thumb"></span>
                         <button type="button" class="vp-slide-opt active" data-val="vendor" onclick="setModalMarkAs('vendor')">
                             <i class="fa fa-store"></i> Vendor
                         </button>
                         <button type="button" class="vp-slide-opt" data-val="portal" onclick="setModalMarkAs('portal')">
                             <i class="fa fa-globe"></i> Portal
+                        </button>
+                        <button type="button" class="vp-slide-opt" data-val="premium_portal" onclick="setModalMarkAs('premium_portal')">
+                            <i class="fa fa-crown"></i> Premium
                         </button>
                     </div>
                 </div>
