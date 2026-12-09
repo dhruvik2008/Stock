@@ -577,6 +577,7 @@ function openAddDesignModal() {
     });
     document.getElementById('dSetWise').checked = false;
     document.getElementById('dOutOfStock').checked = false;
+    setModalMarkAs('vendor');
     categories = [];
     renderCategories();
     resetImgPreview();
@@ -617,6 +618,7 @@ function openEditDesignModal(id) {
 
     document.getElementById('dSetWise').checked = !!d.setWise;
     document.getElementById('dOutOfStock').checked = !!d.outOfStock;
+    setModalMarkAs(getDesignMarkAs(d));
 
     // Categories
     categories = d.categories ? [...d.categories] : [];
@@ -926,6 +928,7 @@ async function saveDesign() {
             minOrder: document.getElementById('dMinOrder').value.trim() || '–',
             setWise: document.getElementById('dSetWise').checked,
             outOfStock: document.getElementById('dOutOfStock').checked,
+            markAs: (document.getElementById('dMarkAs')?.value === 'portal') ? 'portal' : 'vendor',
             sample: document.getElementById('dSample').value.trim() || '–',
             imgSrc: imgSrc,
             createdBy: localStorage.getItem('vastra_currentUser') || 'Admin',
@@ -983,12 +986,175 @@ async function saveDesign() {
     }
 }
 
+// ── VENDOR / PORTAL MARKING ──────────────────────
+let currentDesignMarkFilter = 'all';
+
+function getDesignMarkAs(design) {
+    return (design && design.markAs === 'portal') ? 'portal' : 'vendor';
+}
+
+function applySlideToggleUI(toggleEl, value) {
+    if (!toggleEl) return;
+    const isPortal = value === 'portal';
+    toggleEl.classList.toggle('is-portal', isPortal);
+    toggleEl.querySelectorAll('.vp-slide-opt').forEach(btn => {
+        const btnVal = btn.getAttribute('data-val');
+        btn.classList.toggle('active', btnVal === (isPortal ? 'portal' : 'vendor'));
+    });
+}
+
+function setModalMarkAs(value) {
+    const normalized = value === 'portal' ? 'portal' : 'vendor';
+    const hiddenInput = document.getElementById('dMarkAs');
+    if (hiddenInput) hiddenInput.value = normalized;
+    applySlideToggleUI(document.getElementById('modalMarkAsToggle'), normalized);
+}
+
+function setDesignMarkFilter(filterType, btnEl) {
+    currentDesignMarkFilter = filterType || 'all';
+    document.querySelectorAll('.designs-filter-btn').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    renderDesignsTable(false);
+}
+
+function updateDesignFilterCounts() {
+    const seen = new Set();
+    let totalCount = 0;
+    let portalCount = 0;
+    (designs || []).forEach(d => {
+        if (!d || d.deleted) return;
+        const key = String(d.name || '').trim().toLowerCase();
+        if (key) {
+            if (seen.has(key)) return;
+            seen.add(key);
+        }
+        totalCount++;
+        if (getDesignMarkAs(d) === 'portal') portalCount++;
+    });
+    const vendorCount = totalCount - portalCount;
+
+    const allEl = document.getElementById('designsCountAll');
+    const vendorEl = document.getElementById('designsCountVendor');
+    const portalEl = document.getElementById('designsCountPortal');
+    if (allEl) allEl.textContent = `(${totalCount})`;
+    if (vendorEl) vendorEl.textContent = `(${vendorCount})`;
+    if (portalEl) portalEl.textContent = `(${portalCount})`;
+}
+
+async function setCardMarkAs(id, targetValue, btnEl, event) {
+    if (event) event.stopPropagation();
+    const d = designs.find(x => x.id === id && !x.deleted);
+    if (!d) return;
+
+    const nextVal = targetValue === 'portal' ? 'portal' : 'vendor';
+    const toggleEl = btnEl ? btnEl.closest('.vp-slide-toggle') : null;
+    if (getDesignMarkAs(d) === nextVal) {
+        applySlideToggleUI(toggleEl, nextVal);
+        return;
+    }
+
+    d.markAs = nextVal;
+    d.updatedAt = Date.now();
+
+    // Immediately animate the slide button to the selected side
+    applySlideToggleUI(toggleEl, nextVal);
+    updateDesignFilterCounts();
+
+    try {
+        if (typeof VastraDB.saveItem === 'function') {
+            await VastraDB.saveItem(d);
+        } else {
+            await VastraDB.saveAll(designs);
+        }
+    } catch (dbErr) {
+        console.error("IndexedDB Save Failed (markAs):", dbErr);
+    }
+
+    try {
+        localStorage.setItem('vastra_designs', JSON.stringify(designs));
+        localStorage.setItem('vastra_designs_updatedAt', Date.now());
+    } catch (storageErr) {
+        console.warn("LocalStorage quota warning (markAs):", storageErr);
+    }
+
+    showToast(`Design ${d.name} marked as ${nextVal === 'portal' ? 'Portal' : 'Vendor'}`);
+
+    if (currentDesignMarkFilter !== 'all' && currentDesignMarkFilter !== nextVal) {
+        setTimeout(() => renderDesignsTable(true), 280);
+    }
+}
+
 // ── CARD GRID RENDER ──────────────────────────
+let _designsRenderRafId = null;
+
+function getDesignCompletenessScore(d) {
+    if (!d) return 0;
+    let score = 0;
+    if (d.hsn && d.hsn !== '–' && d.hsn !== '-') score += 4;
+    if (d.price && d.price !== '–' && d.price !== '-') score += 2;
+    if (d.categories && d.categories.length > 0) score += 2;
+    if (d.imgSrc) score += 1;
+    if (d.size && d.size !== '–' && d.size !== '-') score += 1;
+    return score;
+}
+
+function deduplicateActiveDesigns(list) {
+    if (!Array.isArray(list) || list.length === 0) return { list: list || [], changed: false };
+
+    const groups = new Map();
+    list.forEach(d => {
+        if (!d || d.deleted) return;
+        const key = String(d.name || '').trim().toLowerCase();
+        if (!key) return;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(d);
+    });
+
+    let changed = false;
+    const now = Date.now();
+
+    groups.forEach(group => {
+        if (group.length <= 1) return;
+
+        // Pick the newest/most-complete design as the canonical record
+        group.sort((a, b) => {
+            const timeDiff = (b.updatedAt || 0) - (a.updatedAt || 0);
+            if (timeDiff !== 0) return timeDiff;
+            const scoreDiff = getDesignCompletenessScore(b) - getDesignCompletenessScore(a);
+            if (scoreDiff !== 0) return scoreDiff;
+            return (b.id || 0) - (a.id || 0);
+        });
+
+        const winner = group[0];
+        for (let i = 1; i < group.length; i++) {
+            const loser = group[i];
+            if (!winner.markAs && loser.markAs === 'portal') {
+                winner.markAs = 'portal';
+                winner.updatedAt = now;
+            }
+            loser.deleted = true;
+            loser.deletedAt = now;
+            loser.updatedAt = now;
+            changed = true;
+        }
+    });
+
+    return { list, changed };
+}
+window.deduplicateActiveDesigns = deduplicateActiveDesigns;
+
 function renderDesignsTable(preserveScroll = true) {
+    if (_designsRenderRafId !== null) {
+        cancelAnimationFrame(_designsRenderRafId);
+        _designsRenderRafId = null;
+    }
+
     const grid = document.getElementById('designsGrid');
     const empty = document.getElementById('designsEmpty');
     const searchInput = document.getElementById('designsSearchInput');
     const query = searchInput ? searchInput.value.trim().toLowerCase() : '';
+
+    updateDesignFilterCounts();
 
     const mainContent = document.getElementById('mainContent') || document.querySelector('.main-content');
     const savedScrollTop = (preserveScroll && mainContent) ? mainContent.scrollTop : 0;
@@ -1000,7 +1166,19 @@ function renderDesignsTable(preserveScroll = true) {
         return;
     }
 
-    let filteredDesigns = designs.filter(d => !d.deleted);
+    const seenNames = new Set();
+    let filteredDesigns = designs.filter(d => {
+        if (!d || d.deleted) return false;
+        const key = String(d.name || '').trim().toLowerCase();
+        if (key) {
+            if (seenNames.has(key)) return false;
+            seenNames.add(key);
+        }
+        return true;
+    });
+    if (currentDesignMarkFilter === 'vendor' || currentDesignMarkFilter === 'portal') {
+        filteredDesigns = filteredDesigns.filter(d => getDesignMarkAs(d) === currentDesignMarkFilter);
+    }
     if (query) {
         filteredDesigns = filteredDesigns.filter(d =>
             (d.name && String(d.name).toLowerCase().includes(query)) ||
@@ -1052,6 +1230,7 @@ function renderDesignsTable(preserveScroll = true) {
 
         const catText = d.categories && d.categories.length
             ? d.categories.join(', ') : '';
+        const markAs = getDesignMarkAs(d);
 
         card.innerHTML = `
       <button class="design-card-del" onclick="deleteDesign(${d.id});event.stopPropagation();">
@@ -1069,6 +1248,17 @@ function renderDesignsTable(preserveScroll = true) {
         <div style="font-size:10px;color:#888;margin-top:2px;">HSN: ${d.hsn || '-'}</div>
         ${(d.size && d.size !== '–') ? `<div style="font-size:10px;color:#888;margin-top:1px;">Size: ${d.size}</div>` : ''}
         ${catText ? `<div class="design-card-cat">${catText}</div>` : ''}
+        <div class="design-card-vp" onclick="event.stopPropagation()">
+          <div class="vp-slide-toggle ${markAs === 'portal' ? 'is-portal' : ''}" role="group" aria-label="Mark as Vendor or Portal">
+            <span class="vp-slide-thumb"></span>
+            <button type="button" class="vp-slide-opt ${markAs === 'vendor' ? 'active' : ''}" data-val="vendor" onclick="setCardMarkAs(${d.id}, 'vendor', this, event)">
+              <i class="fa fa-store"></i> Vendor
+            </button>
+            <button type="button" class="vp-slide-opt ${markAs === 'portal' ? 'active' : ''}" data-val="portal" onclick="setCardMarkAs(${d.id}, 'portal', this, event)">
+              <i class="fa fa-globe"></i> Portal
+            </button>
+          </div>
+        </div>
       </div>
     `;
         card.addEventListener('click', () => openEditDesignModal(d.id));
@@ -1090,7 +1280,8 @@ function renderDesignsTable(preserveScroll = true) {
 
     // Render remaining cards asynchronously in next animation frame to prevent freeze
     if (filteredDesigns.length > 48) {
-        requestAnimationFrame(() => {
+        _designsRenderRafId = requestAnimationFrame(() => {
+            _designsRenderRafId = null;
             const restFragment = document.createDocumentFragment();
             for (let i = 48; i < filteredDesigns.length; i++) {
                 restFragment.appendChild(createDesignCard(filteredDesigns[i]));
@@ -1147,7 +1338,7 @@ function deleteDesignFromModal() {
 // ── STATS UPDATE ──────────────────────────────────
 function updateStats() {
     const el = document.getElementById('totalDesigns');
-    if (el) el.textContent = designs.filter(d => !d.deleted).length;
+    if (el) el.textContent = getUniqueActiveDesignsList().length;
 }
 
 // ── HELPER: get design image by ID ────────────────
@@ -1334,6 +1525,15 @@ function showErrorToast(msg) {
                 designs = local;
                 await VastraDB.saveAll(designs);
             }
+        }
+        const dedup = deduplicateActiveDesigns(designs);
+        if (dedup.changed) {
+            designs = dedup.list;
+            await VastraDB.saveAll(designs);
+            try {
+                localStorage.setItem('vastra_designs', JSON.stringify(designs));
+                localStorage.setItem('vastra_designs_updatedAt', Date.now());
+            } catch (_) { }
         }
     } catch (e) {
         console.warn("DB Load error, using localStorage fallback", e);
@@ -5299,6 +5499,30 @@ function renderTotalSellReport(data) {
 }
 
 // ── LOW STOCK ALERT ──────────────────────────────
+let currentLowStockAlertTab = 'all';
+
+function getUniqueActiveDesignsList() {
+    const seen = new Set();
+    const list = [];
+    (designs || []).forEach(d => {
+        if (!d || d.deleted) return;
+        const key = String(d.name || '').trim().toLowerCase();
+        if (key) {
+            if (seen.has(key)) return;
+            seen.add(key);
+        }
+        list.push(d);
+    });
+    return list;
+}
+
+function setLowStockAlertSectionTab(tab, btnEl) {
+    currentLowStockAlertTab = tab || 'all';
+    document.querySelectorAll('#lowStockAlertSectionTabs .vp-section-tab').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    renderLowStockAlertCards();
+}
+
 function renderLowStockAlert() {
     console.log("Rendering Low Stock Alert...");
     const resultsArea = document.getElementById('lowStockResults');
@@ -5309,9 +5533,6 @@ function renderLowStockAlert() {
     setTimeout(() => {
         const challans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
 
-        console.log("Total Challans:", challans.length);
-        console.log("Total Designs:", designs.length);
-
         // Calculate date 15 days ago
         const fifteenDaysAgo = new Date();
         fifteenDaysAgo.setDate(fifteenDaysAgo.getDate() - 15);
@@ -5320,6 +5541,7 @@ function renderLowStockAlert() {
         const salesStats = {}; // designName -> last15DaySales
 
         challans.forEach(c => {
+            if (c.deleted) return;
             let cDate = parseDateDDMMYYYY(c.date || c.createdAt);
             cDate.setHours(0, 0, 0, 0);
 
@@ -5334,25 +5556,21 @@ function renderLowStockAlert() {
             }
         });
 
-        console.log("Sales Stats (15 days):", salesStats);
-
         const lowStockList = [];
 
-        designs.filter(d => !d.deleted).forEach(d => {
+        getUniqueActiveDesignsList().forEach(d => {
             const last15DaySales = salesStats[d.name] || 0;
             const predictedNext15Days = Math.ceil(last15DaySales);
             const stockObj = getDesignStock(d.name);
             const currentStock = stockObj.available;
 
-            console.log(`Checking ${d.name}: Stock = ${currentStock}, Predicted Demand = ${predictedNext15Days} `);
-
-            // If current stock is less than 30% of what was sold in the last 15 days
-            // OR if it's the test item, force it for visibility
             const threshold = Math.ceil(predictedNext15Days * 0.30);
             if (currentStock < threshold || d.name === "TEST-LOW-STOCK-ITEM") {
                 lowStockList.push({
+                    id: d.id,
                     name: d.name,
                     size: (d.size && d.size !== '–') ? d.size : '',
+                    markAs: getDesignMarkAs(d),
                     currentStock,
                     predictedDemand: predictedNext15Days,
                     requirement: Math.max(0, predictedNext15Days - currentStock),
@@ -5362,65 +5580,128 @@ function renderLowStockAlert() {
             }
         });
 
-        console.log("Low Stock Items found:", lowStockList.length);
-
-        if (lowStockList.length === 0) {
-            resultsArea.innerHTML = `
-                <div style="text-align:center;color:#2e7d32;margin-top:50px;background:#e8f5e9;padding:40px;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,0.1);">
-                    <i class="fa fa-check-circle fa-3x" style="margin-bottom:15px;"></i>
-                    <p style="font-size:18px;font-weight:bold;">Stock is Healthy!</p>
-                    <p>All designs have enough stock to meet the predicted demand for the next 15 days.</p>
-                </div>`;
-            return;
-        }
-
         // Sort by highest requirement
         lowStockList.sort((a, b) => b.requirement - a.requirement);
+        window._lowStockAlertItems = lowStockList;
 
-        let html = `
-        <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:20px;">
-            `;
+        const vendorCount = lowStockList.filter(i => i.markAs === 'vendor').length;
+        const portalCount = lowStockList.filter(i => i.markAs === 'portal').length;
+        const allEl = document.getElementById('lsaCountAll');
+        const vEl = document.getElementById('lsaCountVendor');
+        const pEl = document.getElementById('lsaCountPortal');
+        if (allEl) allEl.textContent = `(${lowStockList.length})`;
+        if (vEl) vEl.textContent = `(${vendorCount})`;
+        if (pEl) pEl.textContent = `(${portalCount})`;
 
-        lowStockList.forEach(item => {
-            html += `
-            <div style="background:#fff;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.08);overflow:hidden;border-left:6px solid #e53935;transition:transform 0.2s;cursor:default;">
-                    <div style="padding:16px;display:flex;gap:15px;align-items:center;">
-                        <div style="width:80px;height:80px;background:#f0f0f0;border-radius:8px;overflow:hidden;flex-shrink:0;box-shadow:inset 0 0 5px rgba(0,0,0,0.1);">
-                            ${item.imgSrc ? `<img src="${item.imgSrc}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover" />` : '<div style="display:flex;justify-content:center;align-items:center;height:100%;color:#ccc;font-size:24px;"><i class="fa fa-tshirt"></i></div>'}
-                        </div>
-                        <div style="flex:1;">
-                            <h4 style="margin:0 0 4px 0;color:#1a1a1a;font-size:17px;font-weight:700;">${item.name}</h4>
-                            ${item.size ? `<div style="font-size:13px;color:#666;margin-bottom:4px;">Size: <strong style="color:#333;">${item.size}</strong></div>` : ''}
-                            <div style="display:inline-block;background:#fef2f2;color:#ef4444;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:bold;margin-bottom:8px;">LOW STOCK</div>
-                            <div style="font-size:13px;color:#666;">Sales Velocity: <strong style="color:#333;">${item.avgDaily} pcs/day</strong></div>
-                        </div>
-                    </div>
-                    <div style="background:#fffafb;padding:15px;display:flex;justify-content:space-between;border-top:1px solid #fee2e2;text-align:center;">
-                        <div>
-                            <div style="font-size:10px;color:#999;text-transform:uppercase;font-weight:bold;letter-spacing:0.5px;margin-bottom:4px;">In Stock</div>
-                            <div style="font-size:20px;font-weight:800;color:#333;">${item.currentStock}</div>
-                        </div>
-                        <div style="border-left:1px solid #fee2e2;padding-left:15px;padding-right:15px;">
-                            <div style="font-size:10px;color:#999;text-transform:uppercase;font-weight:bold;letter-spacing:0.5px;margin-bottom:4px;">15-Day Need</div>
-                            <div style="font-size:20px;font-weight:800;color:#333;">${item.predictedDemand}</div>
-                        </div>
-                        <div style="background:#e53935;color:#fff;padding:5px 12px;border-radius:8px;min-width:70px;display:flex;flex-direction:column;justify-content:center;">
-                            <div style="font-size:9px;text-transform:uppercase;font-weight:700;letter-spacing:0.5px;opacity:0.9;">Order</div>
-                            <div style="font-size:20px;font-weight:800;">+${item.requirement}</div>
-                        </div>
-                    </div>
-                </div>
-        `;
-        });
-
-        html += `</div>`;
-        resultsArea.innerHTML = html;
+        renderLowStockAlertCards();
         if (lowStockList.length > 0) showToast(`Found ${lowStockList.length} designs with low stock.`);
     }, 500);
 }
 
+function buildLowStockAlertGroupHTML(title, type, items) {
+    const isPortal = type === 'portal';
+    const icon = isPortal ? 'fa-globe' : 'fa-store';
+    const totalReq = items.reduce((sum, itm) => sum + (itm.requirement || 0), 0);
+
+    let html = `
+        <div class="vp-group-block">
+            <div class="vp-group-header ${isPortal ? 'vp-group-header--portal' : 'vp-group-header--vendor'}">
+                <div class="vp-group-title">
+                    <i class="fa ${icon}"></i>
+                    <span>${title}</span>
+                </div>
+                <div class="vp-group-meta">
+                    <span class="vp-count-pill ${isPortal ? 'vp-count-pill--portal' : 'vp-count-pill--vendor'}">${items.length} Designs</span>
+                    <span class="vp-count-pill vp-count-pill--needed">Order Needed: +${totalReq}</span>
+                </div>
+            </div>
+    `;
+
+    if (items.length === 0) {
+        html += `<div class="vp-empty-section">No low stock alert designs in ${title}.</div></div>`;
+        return html;
+    }
+
+    html += `<div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:20px;">`;
+    items.forEach(item => {
+        const badgeCls = isPortal ? 'vp-type-badge--portal' : 'vp-type-badge--vendor';
+        const badgeLabel = isPortal ? 'PORTAL' : 'VENDOR';
+        html += `
+            <div style="background:#fff;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.08);overflow:hidden;border-left:6px solid #e53935;transition:transform 0.2s;cursor:default;">
+                <div style="padding:16px;display:flex;gap:15px;align-items:center;">
+                    <div style="width:80px;height:80px;background:#f0f0f0;border-radius:8px;overflow:hidden;flex-shrink:0;box-shadow:inset 0 0 5px rgba(0,0,0,0.1);">
+                        ${item.imgSrc ? `<img src="${item.imgSrc}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover" />` : '<div style="display:flex;justify-content:center;align-items:center;height:100%;color:#ccc;font-size:24px;"><i class="fa fa-tshirt"></i></div>'}
+                    </div>
+                    <div style="flex:1;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+                            <h4 style="margin:0;color:#1a1a1a;font-size:17px;font-weight:700;">${item.name}</h4>
+                            <span class="vp-type-badge ${badgeCls}">${badgeLabel}</span>
+                        </div>
+                        ${item.size ? `<div style="font-size:13px;color:#666;margin-bottom:4px;">Size: <strong style="color:#333;">${item.size}</strong></div>` : ''}
+                        <div style="display:inline-block;background:#fef2f2;color:#ef4444;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:bold;margin-bottom:8px;">LOW STOCK</div>
+                        <div style="font-size:13px;color:#666;">Sales Velocity: <strong style="color:#333;">${item.avgDaily} pcs/day</strong></div>
+                    </div>
+                </div>
+                <div style="background:#fffafb;padding:15px;display:flex;justify-content:space-between;border-top:1px solid #fee2e2;text-align:center;">
+                    <div>
+                        <div style="font-size:10px;color:#999;text-transform:uppercase;font-weight:bold;letter-spacing:0.5px;margin-bottom:4px;">In Stock</div>
+                        <div style="font-size:20px;font-weight:800;color:#333;">${item.currentStock}</div>
+                    </div>
+                    <div style="border-left:1px solid #fee2e2;padding-left:15px;padding-right:15px;">
+                        <div style="font-size:10px;color:#999;text-transform:uppercase;font-weight:bold;letter-spacing:0.5px;margin-bottom:4px;">15-Day Need</div>
+                        <div style="font-size:20px;font-weight:800;color:#333;">${item.predictedDemand}</div>
+                    </div>
+                    <div style="background:#e53935;color:#fff;padding:5px 12px;border-radius:8px;min-width:70px;display:flex;flex-direction:column;justify-content:center;">
+                        <div style="font-size:9px;text-transform:uppercase;font-weight:700;letter-spacing:0.5px;opacity:0.9;">Order</div>
+                        <div style="font-size:20px;font-weight:800;">+${item.requirement}</div>
+                    </div>
+                </div>
+            </div>
+        `;
+    });
+    html += `</div></div>`;
+    return html;
+}
+
+function renderLowStockAlertCards() {
+    const resultsArea = document.getElementById('lowStockResults');
+    if (!resultsArea) return;
+
+    const lowStockList = window._lowStockAlertItems || [];
+    if (lowStockList.length === 0) {
+        resultsArea.innerHTML = `
+            <div style="text-align:center;color:#2e7d32;margin-top:30px;background:#e8f5e9;padding:40px;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,0.1);">
+                <i class="fa fa-check-circle fa-3x" style="margin-bottom:15px;"></i>
+                <p style="font-size:18px;font-weight:bold;">Stock is Healthy!</p>
+                <p>All designs have enough stock to meet the predicted demand for the next 15 days.</p>
+            </div>`;
+        return;
+    }
+
+    const vendorItems = lowStockList.filter(i => i.markAs === 'vendor');
+    const portalItems = lowStockList.filter(i => i.markAs === 'portal');
+
+    let html = '';
+    if (currentLowStockAlertTab === 'all' || currentLowStockAlertTab === 'vendor') {
+        html += buildLowStockAlertGroupHTML('Vendor Designs', 'vendor', vendorItems);
+    }
+    if (currentLowStockAlertTab === 'all' || currentLowStockAlertTab === 'portal') {
+        html += buildLowStockAlertGroupHTML('Portal Designs', 'portal', portalItems);
+    }
+    resultsArea.innerHTML = html;
+}
+
 // ── LOW STOCK (BY MINIMUM STOCK QUANTITY) ──────────────
 let currentMinStockFilter = 'all';
+let currentMinStockSectionTab = 'all';
+
+function setMinStockSectionTab(tab, btnEl) {
+    currentMinStockSectionTab = tab || 'all';
+    document.querySelectorAll('#minLowStockSectionTabs .vp-section-tab').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    updateMinLowStockKpis();
+    filterMinLowStockCards();
+}
 
 function setMinStockFilter(filterType, btnEl) {
     currentMinStockFilter = filterType;
@@ -5429,20 +5710,74 @@ function setMinStockFilter(filterType, btnEl) {
     filterMinLowStockCards();
 }
 
+function updateMinLowStockKpis() {
+    const kpiArea = document.getElementById('minLowStockKpis');
+    if (!kpiArea) return;
+
+    const allItems = window._minLowStockItems || [];
+    const scopedItems = currentMinStockSectionTab === 'all'
+        ? allItems
+        : allItems.filter(i => i.markAs === currentMinStockSectionTab);
+
+    let totalDeficit = 0;
+    let belowMinCount = 0;
+    let outOfStockCount = 0;
+    scopedItems.forEach(i => {
+        if (i.deficit > 0) totalDeficit += i.deficit;
+        if (i.isBelowMin) belowMinCount++;
+        if (i.isOutOfStock) outOfStockCount++;
+    });
+
+    kpiArea.innerHTML = `
+        <div style="background:#fff;border-radius:10px;padding:14px 18px;border-left:4px solid #d97706;box-shadow:0 1px 3px rgba(0,0,0,0.06);display:flex;align-items:center;justify-content:space-between;">
+            <div>
+                <div style="font-size:12px;color:#64748b;font-weight:600;text-transform:uppercase;">Low Stock Designs</div>
+                <div style="font-size:22px;font-weight:800;color:#1e293b;margin-top:2px;">${scopedItems.length}</div>
+            </div>
+            <div style="background:#fef3c7;width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#d97706;font-size:18px;">
+                <i class="fa fa-boxes-stacked"></i>
+            </div>
+        </div>
+        <div style="background:#fff;border-radius:10px;padding:14px 18px;border-left:4px solid #ea580c;box-shadow:0 1px 3px rgba(0,0,0,0.06);display:flex;align-items:center;justify-content:space-between;">
+            <div>
+                <div style="font-size:12px;color:#64748b;font-weight:600;text-transform:uppercase;">Below Min Limit</div>
+                <div style="font-size:22px;font-weight:800;color:#1e293b;margin-top:2px;">${belowMinCount}</div>
+            </div>
+            <div style="background:#ffedd5;width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#ea580c;font-size:18px;">
+                <i class="fa fa-arrow-down"></i>
+            </div>
+        </div>
+        <div style="background:#fff;border-radius:10px;padding:14px 18px;border-left:4px solid #ef4444;box-shadow:0 1px 3px rgba(0,0,0,0.06);display:flex;align-items:center;justify-content:space-between;">
+            <div>
+                <div style="font-size:12px;color:#64748b;font-weight:600;text-transform:uppercase;">Out Of Stock (<=0)</div>
+                <div style="font-size:22px;font-weight:800;color:#1e293b;margin-top:2px;">${outOfStockCount}</div>
+            </div>
+            <div style="background:#fee2e2;width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#ef4444;font-size:18px;">
+                <i class="fa fa-ban"></i>
+            </div>
+        </div>
+        <div style="background:#fff;border-radius:10px;padding:14px 18px;border-left:4px solid #2563eb;box-shadow:0 1px 3px rgba(0,0,0,0.06);display:flex;align-items:center;justify-content:space-between;">
+            <div>
+                <div style="font-size:12px;color:#64748b;font-weight:600;text-transform:uppercase;">Total Units Needed</div>
+                <div style="font-size:22px;font-weight:800;color:#1e293b;margin-top:2px;">+${totalDeficit}</div>
+            </div>
+            <div style="background:#dbeafe;width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#2563eb;font-size:18px;">
+                <i class="fa fa-cart-plus"></i>
+            </div>
+        </div>
+    `;
+}
+
 function renderMinLowStock() {
     console.log("Rendering Low Stock (Minimum Stock Quantity)...");
     const resultsArea = document.getElementById('minLowStockResults');
-    const kpiArea = document.getElementById('minLowStockKpis');
     if (!resultsArea) return;
 
     resultsArea.innerHTML = '<div style="text-align:center;padding:50px;color:#888;"><i class="fa fa-spinner fa-spin fa-2x"></i><br/><br/>Checking design stock against minimum stock limits...</div>';
 
     setTimeout(() => {
-        const allActive = (designs || []).filter(d => !d.deleted);
+        const allActive = getUniqueActiveDesignsList();
         const lowStockItems = [];
-        let totalDeficit = 0;
-        let belowMinCount = 0;
-        let outOfStockCount = 0;
 
         allActive.forEach(d => {
             const stockObj = getDesignStock(d.name);
@@ -5472,15 +5807,13 @@ function renderMinLowStock() {
             if (isLow) {
                 const targetMin = minStockVal !== null ? minStockVal : 0;
                 const deficit = Math.max(0, targetMin - currentStock);
-                if (deficit > 0) totalDeficit += deficit;
-                if (isBelowMin) belowMinCount++;
-                if (isOutOfStock) outOfStockCount++;
 
                 lowStockItems.push({
                     id: d.id,
                     name: d.name,
                     size: (d.size && d.size !== '–') ? d.size : '',
                     price: (d.price && d.price !== '–') ? d.price : '',
+                    markAs: getDesignMarkAs(d),
                     currentStock: currentStock,
                     minStock: minStockVal,
                     deficit: deficit,
@@ -5495,48 +5828,17 @@ function renderMinLowStock() {
         lowStockItems.sort((a, b) => b.deficit - a.deficit || a.currentStock - b.currentStock);
         window._minLowStockItems = lowStockItems;
 
-        // Render KPI summary
-        if (kpiArea) {
-            kpiArea.innerHTML = `
-                <div style="background:#fff;border-radius:10px;padding:14px 18px;border-left:4px solid #d97706;box-shadow:0 1px 3px rgba(0,0,0,0.06);display:flex;align-items:center;justify-content:space-between;">
-                    <div>
-                        <div style="font-size:12px;color:#64748b;font-weight:600;text-transform:uppercase;">Low Stock Designs</div>
-                        <div style="font-size:22px;font-weight:800;color:#1e293b;margin-top:2px;">${lowStockItems.length}</div>
-                    </div>
-                    <div style="background:#fef3c7;width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#d97706;font-size:18px;">
-                        <i class="fa fa-boxes-stacked"></i>
-                    </div>
-                </div>
-                <div style="background:#fff;border-radius:10px;padding:14px 18px;border-left:4px solid #ea580c;box-shadow:0 1px 3px rgba(0,0,0,0.06);display:flex;align-items:center;justify-content:space-between;">
-                    <div>
-                        <div style="font-size:12px;color:#64748b;font-weight:600;text-transform:uppercase;">Below Min Limit</div>
-                        <div style="font-size:22px;font-weight:800;color:#1e293b;margin-top:2px;">${belowMinCount}</div>
-                    </div>
-                    <div style="background:#ffedd5;width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#ea580c;font-size:18px;">
-                        <i class="fa fa-arrow-down"></i>
-                    </div>
-                </div>
-                <div style="background:#fff;border-radius:10px;padding:14px 18px;border-left:4px solid #ef4444;box-shadow:0 1px 3px rgba(0,0,0,0.06);display:flex;align-items:center;justify-content:space-between;">
-                    <div>
-                        <div style="font-size:12px;color:#64748b;font-weight:600;text-transform:uppercase;">Out Of Stock (<=0)</div>
-                        <div style="font-size:22px;font-weight:800;color:#1e293b;margin-top:2px;">${outOfStockCount}</div>
-                    </div>
-                    <div style="background:#fee2e2;width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#ef4444;font-size:18px;">
-                        <i class="fa fa-ban"></i>
-                    </div>
-                </div>
-                <div style="background:#fff;border-radius:10px;padding:14px 18px;border-left:4px solid #2563eb;box-shadow:0 1px 3px rgba(0,0,0,0.06);display:flex;align-items:center;justify-content:space-between;">
-                    <div>
-                        <div style="font-size:12px;color:#64748b;font-weight:600;text-transform:uppercase;">Total Units Needed</div>
-                        <div style="font-size:22px;font-weight:800;color:#1e293b;margin-top:2px;">+${totalDeficit}</div>
-                    </div>
-                    <div style="background:#dbeafe;width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#2563eb;font-size:18px;">
-                        <i class="fa fa-cart-plus"></i>
-                    </div>
-                </div>
-            `;
-        }
+        // Update Vendor / Portal section tab counts
+        const vendorCount = lowStockItems.filter(i => i.markAs === 'vendor').length;
+        const portalCount = lowStockItems.filter(i => i.markAs === 'portal').length;
+        const allTabEl = document.getElementById('mlsTabCountAll');
+        const vTabEl = document.getElementById('mlsTabCountVendor');
+        const pTabEl = document.getElementById('mlsTabCountPortal');
+        if (allTabEl) allTabEl.textContent = `(${lowStockItems.length})`;
+        if (vTabEl) vTabEl.textContent = `(${vendorCount})`;
+        if (pTabEl) pTabEl.textContent = `(${portalCount})`;
 
+        updateMinLowStockKpis();
         filterMinLowStockCards();
         if (lowStockItems.length > 0) {
             showToast(`Found ${lowStockItems.length} designs in Low Stock.`);
@@ -5544,55 +5846,39 @@ function renderMinLowStock() {
     }, 300);
 }
 
-function filterMinLowStockCards() {
-    const resultsArea = document.getElementById('minLowStockResults');
-    if (!resultsArea) return;
+function buildMinLowStockGroupHTML(title, type, items) {
+    const isPortal = type === 'portal';
+    const icon = isPortal ? 'fa-globe' : 'fa-store';
+    const totalDeficit = items.reduce((sum, itm) => sum + (itm.deficit > 0 ? itm.deficit : 0), 0);
 
-    const items = window._minLowStockItems || [];
-    const searchVal = (document.getElementById('minLowStockSearch')?.value || '').toLowerCase().trim();
+    let html = `
+        <div class="vp-group-block">
+            <div class="vp-group-header ${isPortal ? 'vp-group-header--portal' : 'vp-group-header--vendor'}">
+                <div class="vp-group-title">
+                    <i class="fa ${icon}"></i>
+                    <span>${title}</span>
+                </div>
+                <div class="vp-group-meta">
+                    <span class="vp-count-pill ${isPortal ? 'vp-count-pill--portal' : 'vp-count-pill--vendor'}">${items.length} Designs</span>
+                    <span class="vp-count-pill vp-count-pill--needed">Units Needed: +${totalDeficit}</span>
+                </div>
+            </div>
+    `;
 
-    let filtered = items.filter(item => {
-        // Search match
-        const matchSearch = !searchVal || 
-            item.name.toLowerCase().includes(searchVal) || 
-            (item.size && item.size.toLowerCase().includes(searchVal));
-
-        // Filter type
-        let matchFilter = true;
-        if (currentMinStockFilter === 'below-min') {
-            matchFilter = item.isBelowMin;
-        } else if (currentMinStockFilter === 'out-of-stock') {
-            matchFilter = item.isOutOfStock;
-        }
-        return matchSearch && matchFilter;
-    });
-
-    if (filtered.length === 0) {
-        if (items.length === 0) {
-            resultsArea.innerHTML = `
-                <div style="text-align:center;color:#166534;margin-top:40px;background:#f0fdf4;padding:40px;border-radius:12px;border:1px solid #bbf7d0;box-shadow:0 1px 3px rgba(0,0,0,0.05);">
-                    <i class="fa fa-circle-check fa-3x" style="margin-bottom:12px;color:#22c55e;"></i>
-                    <h3 style="margin:0 0 6px 0;font-size:18px;font-weight:700;">Stock Levels Healthy!</h3>
-                    <p style="margin:0;color:#15803d;font-size:14px;">All designs currently have stock above their configured Minimum Stock Quantity.</p>
-                </div>`;
-        } else {
-            resultsArea.innerHTML = `
-                <div style="text-align:center;color:#64748b;margin-top:40px;background:#fff;padding:40px;border-radius:12px;border:1px solid #e2e8f0;">
-                    <i class="fa fa-filter fa-2x" style="margin-bottom:12px;color:#94a3b8;"></i>
-                    <p style="margin:0;font-size:14px;">No designs match the current filter/search criteria.</p>
-                </div>`;
-        }
-        return;
+    if (items.length === 0) {
+        html += `<div class="vp-empty-section">No low stock designs in ${title}.</div></div>`;
+        return html;
     }
 
-    let html = `<div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:18px;">`;
-
-    filtered.forEach(item => {
+    html += `<div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:18px;">`;
+    items.forEach(item => {
         const isOut = item.isOutOfStock;
         const badgeColor = isOut ? '#ef4444' : '#d97706';
         const badgeBg = isOut ? '#fef2f2' : '#fef3c7';
         const badgeText = isOut ? 'OUT OF STOCK' : 'LOW STOCK';
         const borderColor = isOut ? '#ef4444' : '#d97706';
+        const typeBadgeCls = isPortal ? 'vp-type-badge--portal' : 'vp-type-badge--vendor';
+        const typeBadgeLabel = isPortal ? 'PORTAL' : 'VENDOR';
 
         html += `
             <div style="background:#fff;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,0.06);overflow:hidden;border:1px solid #e2e8f0;border-left:5px solid ${borderColor};display:flex;flex-direction:column;transition:transform 0.15s, box-shadow 0.15s;">
@@ -5603,7 +5889,10 @@ function filterMinLowStockCards() {
                     <div style="flex:1;min-width:0;">
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
                             <h4 style="margin:0;font-size:16px;font-weight:700;color:#1e293b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.name}</h4>
-                            <span style="background:${badgeBg};color:${badgeColor};padding:2px 8px;border-radius:4px;font-size:10px;font-weight:700;letter-spacing:0.5px;white-space:nowrap;">${badgeText}</span>
+                            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                                <span class="vp-type-badge ${typeBadgeCls}">${typeBadgeLabel}</span>
+                                <span style="background:${badgeBg};color:${badgeColor};padding:2px 8px;border-radius:4px;font-size:10px;font-weight:700;letter-spacing:0.5px;white-space:nowrap;">${badgeText}</span>
+                            </div>
                         </div>
                         ${item.size ? `<div style="font-size:12px;color:#64748b;margin-bottom:2px;">Size: <strong style="color:#334155;">${item.size}</strong></div>` : ''}
                         ${item.price ? `<div style="font-size:12px;color:#64748b;margin-bottom:4px;">Rate: <strong style="color:#334155;">₹${item.price}</strong></div>` : ''}
@@ -5637,21 +5926,80 @@ function filterMinLowStockCards() {
             </div>
         `;
     });
+    html += `</div></div>`;
+    return html;
+}
 
-    html += `</div>`;
+function filterMinLowStockCards() {
+    const resultsArea = document.getElementById('minLowStockResults');
+    if (!resultsArea) return;
+
+    const items = window._minLowStockItems || [];
+    const searchVal = (document.getElementById('minLowStockSearch')?.value || '').toLowerCase().trim();
+
+    let filtered = items.filter(item => {
+        // Search match
+        const matchSearch = !searchVal ||
+            item.name.toLowerCase().includes(searchVal) ||
+            (item.size && item.size.toLowerCase().includes(searchVal));
+
+        // Filter type
+        let matchFilter = true;
+        if (currentMinStockFilter === 'below-min') {
+            matchFilter = item.isBelowMin;
+        } else if (currentMinStockFilter === 'out-of-stock') {
+            matchFilter = item.isOutOfStock;
+        }
+        return matchSearch && matchFilter;
+    });
+
+    if (filtered.length === 0) {
+        if (items.length === 0) {
+            resultsArea.innerHTML = `
+                <div style="text-align:center;color:#166534;margin-top:40px;background:#f0fdf4;padding:40px;border-radius:12px;border:1px solid #bbf7d0;box-shadow:0 1px 3px rgba(0,0,0,0.05);">
+                    <i class="fa fa-circle-check fa-3x" style="margin-bottom:12px;color:#22c55e;"></i>
+                    <h3 style="margin:0 0 6px 0;font-size:18px;font-weight:700;">Stock Levels Healthy!</h3>
+                    <p style="margin:0;color:#15803d;font-size:14px;">All designs currently have stock above their configured Minimum Stock Quantity.</p>
+                </div>`;
+        } else {
+            resultsArea.innerHTML = `
+                <div style="text-align:center;color:#64748b;margin-top:40px;background:#fff;padding:40px;border-radius:12px;border:1px solid #e2e8f0;">
+                    <i class="fa fa-filter fa-2x" style="margin-bottom:12px;color:#94a3b8;"></i>
+                    <p style="margin:0;font-size:14px;">No designs match the current filter/search criteria.</p>
+                </div>`;
+        }
+        return;
+    }
+
+    const vendorItems = filtered.filter(i => i.markAs === 'vendor');
+    const portalItems = filtered.filter(i => i.markAs === 'portal');
+
+    let html = '';
+    if (currentMinStockSectionTab === 'all' || currentMinStockSectionTab === 'vendor') {
+        html += buildMinLowStockGroupHTML('Vendor Designs', 'vendor', vendorItems);
+    }
+    if (currentMinStockSectionTab === 'all' || currentMinStockSectionTab === 'portal') {
+        html += buildMinLowStockGroupHTML('Portal Designs', 'portal', portalItems);
+    }
+
     resultsArea.innerHTML = html;
 }
 
 function exportMinLowStockExcel() {
-    const items = window._minLowStockItems || [];
+    const allItems = window._minLowStockItems || [];
+    const items = currentMinStockSectionTab === 'all'
+        ? allItems
+        : allItems.filter(i => i.markAs === currentMinStockSectionTab);
+
     if (items.length === 0) {
         showToast('No low stock data to export!');
         return;
     }
 
-    let csvContent = "Design Name,Size,Rate,Current Stock,Minimum Stock Limit,Deficit / Needed,Status\n";
+    let csvContent = "Design Name,Type,Size,Rate,Current Stock,Minimum Stock Limit,Deficit / Needed,Status\n";
     items.forEach(itm => {
         const name = (itm.name || '').replace(/"/g, '""');
+        const type = itm.markAs === 'portal' ? 'Portal' : 'Vendor';
         const size = (itm.size || '-').replace(/"/g, '""');
         const price = itm.price || '-';
         const curStock = itm.currentStock;
@@ -5659,14 +6007,15 @@ function exportMinLowStockExcel() {
         const deficit = itm.deficit;
         const status = itm.isOutOfStock ? 'OUT OF STOCK' : 'LOW STOCK';
 
-        csvContent += `"${name}","${size}","${price}","${curStock}","${minStk}","${deficit}","${status}"\n`;
+        csvContent += `"${name}","${type}","${size}","${price}","${curStock}","${minStk}","${deficit}","${status}"\n`;
     });
 
     const blob = new Blob(["\ufeff" + csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
-    link.setAttribute("download", `Low_Stock_Report_${new Date().getTime()}.csv`);
+    const suffix = currentMinStockSectionTab === 'all' ? '' : `_${currentMinStockSectionTab}`;
+    link.setAttribute("download", `Low_Stock_Report${suffix}_${new Date().getTime()}.csv`);
     document.body.appendChild(link);
     link.click();
     link.remove();
