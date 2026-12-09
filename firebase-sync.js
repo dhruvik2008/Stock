@@ -143,9 +143,6 @@ function firebaseInit() {
             fbReady = true;
             console.log('🔑 Firebase Ready:', fbUserId);
             startFirebaseListeners();
-            // Initial sync: fetch everything first
-            SYNC_KEYS.forEach(key => pullAndMerge(key));
-            pullAndMergeDesigns();
             startDeepSyncPoller();
         } else {
             fbUserId = null;
@@ -223,6 +220,32 @@ async function pullAndMergeDesigns() {
     });
 }
 
+function normalizeDesignsArray(raw) {
+    if (!raw) return [];
+    const arr = Array.isArray(raw) ? raw : (typeof raw === 'object' ? Object.values(raw) : []);
+    return arr.filter(Boolean);
+}
+
+function hasUnsyncedLocalData(merged, fbData) {
+    if (!Array.isArray(merged) || !Array.isArray(fbData)) {
+        return JSON.stringify(merged) !== JSON.stringify(fbData);
+    }
+    if (merged.length !== fbData.length) return true;
+    const fbMap = new Map();
+    for (let i = 0; i < fbData.length; i++) {
+        const it = fbData[i];
+        if (it && it.id != null) fbMap.set(it.id, it);
+    }
+    for (let i = 0; i < merged.length; i++) {
+        const m = merged[i];
+        if (!m || m.id == null) return true;
+        const f = fbMap.get(m.id);
+        if (!f) return true;
+        if ((m.updatedAt || 0) !== (f.updatedAt || 0)) return true;
+    }
+    return false;
+}
+
 // ── Real-time Listeners ──────────────────────────
 function startFirebaseListeners() {
     if (!fbReady) return;
@@ -236,14 +259,10 @@ function startFirebaseListeners() {
             const fbDataStr = JSON.stringify(fbData);
 
             // Optimization: If the string matches our last known local state, skip merge check
-            if (fbDataStr === _lastLocalJSON[key]) return;
+            if (fbDataStr === _lastLocalJSON[key] || fbDataStr === _lastCloudJSON[key]) return;
+            _lastCloudJSON[key] = fbDataStr;
 
-            const localDataStr = localStorage.getItem(key) || (key.includes('supplier') ? '{}' : '[]');
-
-            // Authoritative Mirroring: If cloud data is different, adopt it entirely
-            // This prevents old/deleted data from 'mixing back' (bhego thay che)
-            // But it causes auto-deletion of new items before they sync.
-            // FIXED: Using smartMerge here too.
+            const localDataStr = localStorage.getItem(key) || (key.includes('supplier') || key.includes('permission') ? '{}' : '[]');
             const localData = JSON.parse(localDataStr);
             const merged = smartMerge(localData, fbData);
             const mergedStr = JSON.stringify(merged);
@@ -252,22 +271,26 @@ function startFirebaseListeners() {
                 _suppressFirebaseWrite = true;
                 localStorage.setItem(key, mergedStr);
                 _suppressFirebaseWrite = false;
-                _lastLocalJSON[key] = mergedStr; // Keep cache in sync
-                console.log(`✨ Automatic Sync (Merge): ${key}`);
+                _lastLocalJSON[key] = mergedStr;
+                console.log(`✨ Synced ${key} from Cloud`);
                 if (typeof refreshUIForKey === 'function') refreshUIForKey(key);
+            } else {
+                _lastLocalJSON[key] = mergedStr;
+            }
+
+            // Only push back if local actually had newer/missing data that cloud doesn't have
+            if (hasUnsyncedLocalData(merged, fbData)) {
+                syncToFirebase(key);
             }
         });
     });
 
     fbDB.ref(`vastra_shared_data/vastra_designs`).on('value', async (snapshot) => {
         if (_suppressFirebaseWrite || typeof VastraDB === 'undefined') return;
-        let fbData = snapshot.val();
-        if (!fbData) fbData = []; // Handle empty deletion
-        if (!Array.isArray(fbData) && typeof fbData === 'object') fbData = Object.values(fbData);
+        const fbData = normalizeDesignsArray(snapshot.val());
 
         try {
             const fbDataStr = JSON.stringify(fbData);
-            // Optimization: If the cloud data string hasn't changed, skip completely
             if (fbDataStr === _lastCloudJSON['vastra_designs']) return;
             _lastCloudJSON['vastra_designs'] = fbDataStr;
 
@@ -282,9 +305,13 @@ function startFirebaseListeners() {
                 _suppressFirebaseWrite = true;
                 await VastraDB.saveAll(merged);
                 _suppressFirebaseWrite = false;
-                console.log(`✨ Automatic Sync (Merge): vastra_designs`);
+                console.log(`✨ Synced vastra_designs from Cloud`);
                 if (typeof refreshUIForKey === 'function') refreshUIForKey('vastra_designs');
-                if (deduped.changed) window.syncDesignsToFirebaseManual();
+            }
+
+            // Only push back if local had newer/unsynced designs or deduplication cleaned cloud data
+            if (!areDesignListsEqual(fbData, merged) || deduped.changed) {
+                window.syncDesignsToFirebaseManual();
             }
         } catch (e) {
             console.error("Listener vastra_designs error:", e);
@@ -451,7 +478,7 @@ function startDeepSyncPoller() {
         } finally {
             updateSyncStatus('online');
         }
-    }, 15000); // 15 seconds is a healthy balance between real-time and server load
+    }, 120000); // 2-minute safety-net poll; real-time listeners handle immediate sync
 }
 
 // ── UI Refresh ───────────────────────────────────
@@ -572,12 +599,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const _origSaveItem = VastraDB.saveItem.bind(VastraDB);
             VastraDB.saveItem = async function (item) {
                 const result = await _origSaveItem(item);
-                if (!_suppressFirebaseWrite) {
-                    if (fbReady && item && item.id) {
-                        // Push specific item to avoid transaction limits on the whole array
-                        fbDB.ref(`vastra_shared_data/vastra_designs/${item.id}`).set(item).catch(e => console.error("Fast sync error:", e));
-                    }
-                    window.syncDesignsToFirebaseManual();
+                if (!_suppressFirebaseWrite && fbReady && item && item.id) {
+                    updateSyncStatus('syncing');
+                    // Push only the single updated item instead of re-uploading all designs
+                    fbDB.ref(`vastra_shared_data/vastra_designs/${item.id}`).set(item)
+                        .then(() => updateSyncStatus('online'))
+                        .catch(e => {
+                            console.error("Fast sync error:", e);
+                            updateSyncStatus('online');
+                        });
                 }
                 return result;
             };
