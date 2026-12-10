@@ -1942,7 +1942,6 @@ function saveChallan() {
         };
         challans.push(challan);
         localStorage.setItem('vastra_challans', JSON.stringify(challans));
-        invalidateStockCache();
         console.log('Challan saved to localStorage:', challan.number);
         closeChallan();
         renderChallanList();
@@ -2050,7 +2049,6 @@ function deleteChallan(id) {
 }
 
 function refreshStockViews() {
-    invalidateStockCache();
     renderChallanList();
     if (typeof renderPackList === 'function') renderPackList();
     if (typeof renderSRList === 'function') renderSRList();
@@ -2627,7 +2625,6 @@ function updateChallan() {
     const idx = challans.findIndex(c => c.id === currentDetailChallan.id);
     if (idx !== -1) { challans[idx] = { ...currentDetailChallan }; }
     localStorage.setItem('vastra_challans', JSON.stringify(challans));
-    invalidateStockCache();
     showToast('Challan updated! ✅');
     renderChallanList();
 }
@@ -3350,7 +3347,6 @@ function savePackDesign() {
         vastra_packs.push(pack);
     }
     localStorage.setItem('vastra_packs', JSON.stringify(vastra_packs));
-    invalidateStockCache();
 
     closePackDesign();
     const msg = activeEditingPackId ? "Pack updated successfully! 🔄" : "Pack saved successfully! 📦";
@@ -3371,7 +3367,6 @@ function deletePackFromModal() {
         vastra_packs = vastra_packs.filter(p => p.id !== activeEditingPackId);
     }
     localStorage.setItem('vastra_packs', JSON.stringify(vastra_packs));
-    invalidateStockCache();
 
     closePackDesign();
     showToast(`Pack deleted! 🗑️`);
@@ -4008,7 +4003,6 @@ function saveSalesReturn() {
         };
         salesReturns.push(sr);
         localStorage.setItem('vastra_salesReturns', JSON.stringify(salesReturns));
-        invalidateStockCache();
         closeSalesReturn();
         renderSRList();
         showToast('Sales Return saved! ↩️');
@@ -4234,7 +4228,6 @@ function updateSalesReturn() {
     const idx = salesReturns.findIndex(sr => sr.id === currentSRDetail.id);
     if (idx !== -1) { salesReturns[idx] = { ...currentSRDetail }; }
     localStorage.setItem('vastra_salesReturns', JSON.stringify(salesReturns));
-    invalidateStockCache();
     showToast('Sales Return updated! ✅');
     renderSRList();
     // Re-render detail so everything refreshes
@@ -4794,7 +4787,7 @@ function renderLiveStock(preserveScroll = true) {
     const mainContent = document.getElementById('mainContent') || document.querySelector('.main-content');
     const savedScrollTop = (preserveScroll && mainContent) ? mainContent.scrollTop : 0;
 
-    let allDesigns = getUniqueActiveDesignsList();
+    let allDesigns = designs.filter(d => !d.deleted);
     let overallStockTotal = 0;
 
     // Apply Filters
@@ -4889,7 +4882,7 @@ function openCalculator() {
 }
 
 function exportLiveStockExcel() {
-    let allDesigns = getUniqueActiveDesignsList().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
+    let allDesigns = designs.filter(d => !d.deleted).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
     const startDate = document.getElementById('liveStockExportStart').value;
     const endDate = document.getElementById('liveStockExportEnd').value;
 
