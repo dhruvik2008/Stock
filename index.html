@@ -975,9 +975,14 @@
             </div>
             <!-- Meta -->
             <div class="cd-meta-bar">
-                <div>
-                    <div class="cd-meta-label">Customer:</div>
-                    <div class="cd-meta-val" id="cdCustomer">-</div>
+                <div onclick="openCustomerSelectForDetail()" title="Tap to edit customer"
+                    style="cursor:pointer;padding:4px 8px;margin:-4px -8px;border-radius:6px;transition:background 0.15s;"
+                    onmouseover="this.style.background='#eef6fc'" onmouseout="this.style.background='transparent'">
+                    <div class="cd-meta-label">Customer: <span style="color:var(--blue);font-size:10px;font-weight:700;">(Edit)</span></div>
+                    <div class="cd-meta-val" style="display:flex;align-items:center;gap:6px;">
+                        <span id="cdCustomer">-</span>
+                        <i class="fa fa-pencil-alt" style="font-size:11px;color:var(--blue);"></i>
+                    </div>
                 </div>
                 <div style="text-align:center">
                     <div class="cd-meta-label">Created By:</div>
@@ -1523,6 +1528,14 @@
             <div class="modal-header">
                 <button class="modal-back" onclick="closeCustomerSelect()"><i class="fa fa-times"></i></button>
                 <h2 class="modal-title">Customers</h2>
+            </div>
+            <div style="padding:10px 16px;border-bottom:1px solid var(--gray-2);background:#fff;display:flex;align-items:center;gap:8px;">
+                <i class="fa fa-search" style="color:#888;font-size:14px;"></i>
+                <input type="text" id="customerSelectSearchInput" placeholder="Search customer name or mobile..."
+                    style="flex:1;border:none;outline:none;font-size:14px;padding:4px 0;background:transparent;"
+                    oninput="renderCustomerSelectList(this.value)" />
+                <i class="fa fa-times-circle" id="customerSelectSearchClear" onclick="clearCustomerSelectSearch()"
+                    style="display:none;color:#94a3b8;font-size:15px;cursor:pointer;"></i>
             </div>
             <div id="customerSelectBody" style="flex:1;padding:16px;overflow-y:auto">
                 <!-- Empty state -->
