@@ -166,7 +166,7 @@
                 </div>
             </div>
             <div class="nav-right">
-                <div id="syncStatusIndicator" style="margin-right:12px;cursor:help;font-size:16px;" title="Cloud Sync Status">
+                <div id="syncStatusIndicator" onclick="if(typeof forceFullCloudSync==='function')forceFullCloudSync()" style="margin-right:12px;cursor:pointer;font-size:16px;" title="Cloud Sync Status (Click to Force Sync)">
                     <!-- Dynamic icon here -->
                 </div>
                 <div class="nav-user">
@@ -2180,8 +2180,8 @@
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
     <!-- Firebase Sync Layer (must load before script.js) -->
-    <script src="firebase-sync.js?v=5"></script>
-    <script src="script.js?v=5"></script>
+    <script src="firebase-sync.js?v=6"></script>
+    <script src="script.js?v=6"></script>
 </body>
 
 </html>
