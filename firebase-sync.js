@@ -221,6 +221,27 @@ async function pullAndMergeDesigns() {
     });
 }
 
+const ARRAY_SYNC_KEYS = new Set([
+    'vastra_challans',
+    'vastra_packs',
+    'vastra_customers',
+    'vastra_agents',
+    'vastra_invoices',
+    'vastra_salesReturns',
+    'vastra_categoryTypes'
+]);
+
+function normalizeKeyData(key, raw) {
+    if (!ARRAY_SYNC_KEYS.has(key)) return raw;
+    if (!raw) return [];
+    const arr = Array.isArray(raw) ? raw : (typeof raw === 'object' ? Object.values(raw) : []);
+    return arr.filter(Boolean);
+}
+
+function safeFirebaseKey(id) {
+    return String(id).replace(/[.#$\[\]\/]/g, '_');
+}
+
 function normalizeDesignsArray(raw) {
     if (!raw) return [];
     const arr = Array.isArray(raw) ? raw : (typeof raw === 'object' ? Object.values(raw) : []);
@@ -259,17 +280,19 @@ function startFirebaseListeners() {
     SYNC_KEYS.forEach(key => {
         fbDB.ref(`vastra_shared_data/${key}`).on('value', (snapshot) => {
             if (_suppressFirebaseWrite) return;
-            const fbData = snapshot.val();
-            if (!fbData) return;
+            const rawFbData = snapshot.val();
+            if (!rawFbData) return;
 
+            const fbData = normalizeKeyData(key, rawFbData);
             const fbDataStr = JSON.stringify(fbData);
 
             // Optimization: If the string matches our last known local state, skip merge check
             if (fbDataStr === _lastLocalJSON[key] || fbDataStr === _lastCloudJSON[key]) return;
             _lastCloudJSON[key] = fbDataStr;
 
-            const localDataStr = localStorage.getItem(key) || (key.includes('supplier') || key.includes('permission') ? '{}' : '[]');
-            const localData = JSON.parse(localDataStr);
+            const fallback = ARRAY_SYNC_KEYS.has(key) ? '[]' : '{}';
+            const localDataStr = localStorage.getItem(key) || fallback;
+            const localData = normalizeKeyData(key, JSON.parse(localDataStr));
             const merged = smartMerge(localData, fbData);
             const mergedStr = JSON.stringify(merged);
 
@@ -335,12 +358,13 @@ function syncToFirebase(key) {
         const localDataRaw = localStorage.getItem(key);
         if (!localDataRaw || localDataRaw === _lastLocalJSON[key]) return;
 
-        const localData = JSON.parse(localDataRaw);
+        const localData = normalizeKeyData(key, JSON.parse(localDataRaw));
         updateSyncStatus('syncing');
 
         fbDB.ref(`vastra_shared_data/${key}`).transaction((currentCloudData) => {
             // Transactional Merge: merge local intent with current cloud state
-            return smartMerge(localData, currentCloudData);
+            const normalizedCloud = currentCloudData ? normalizeKeyData(key, currentCloudData) : currentCloudData;
+            return smartMerge(localData, normalizedCloud);
         }, (error, committed, snapshot) => {
             if (error) {
                 console.error(`Sync transaction failed for ${key}:`, error);
@@ -434,15 +458,19 @@ window.syncDesignsToFirebaseManual = async function () {
 
             // Push changed items in small chunks to avoid WebSocket saturation
             const CHUNK_SIZE = 5;
+            const pushedIds = new Set();
             for (let i = 0; i < itemsToPush.length; i += CHUNK_SIZE) {
                 const chunk = itemsToPush.slice(i, i + CHUNK_SIZE);
-                await Promise.all(chunk.map(item =>
-                    fbDB.ref(`vastra_shared_data/vastra_designs/${item.id}`).set(item)
-                ));
+                await Promise.all(chunk.map(async item => {
+                    const keyPath = safeFirebaseKey(item.id);
+                    await fbDB.ref(`vastra_shared_data/vastra_designs/${keyPath}`).set(item);
+                    pushedIds.add(keyPath);
+                }));
             }
 
             if (staleKeysToRemove.length > 0) {
-                await Promise.all(staleKeysToRemove.map(k =>
+                const safeRemovals = staleKeysToRemove.filter(k => !pushedIds.has(String(k)));
+                await Promise.all(safeRemovals.map(k =>
                     fbDB.ref(`vastra_shared_data/vastra_designs/${k}`).remove().catch(() => { })
                 ));
             }
@@ -652,8 +680,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 const result = await _origSaveItem(item);
                 if (!_suppressFirebaseWrite && fbReady && item && item.id) {
                     updateSyncStatus('syncing');
+                    const keyPath = safeFirebaseKey(item.id);
                     // Push only the single updated item instead of re-uploading all designs
-                    fbDB.ref(`vastra_shared_data/vastra_designs/${item.id}`).set(item)
+                    fbDB.ref(`vastra_shared_data/vastra_designs/${keyPath}`).set(item)
                         .then(() => updateSyncStatus('online'))
                         .catch(e => {
                             console.error("Fast sync error:", e);
