@@ -528,6 +528,36 @@
                         </div>
                     </div>
 
+                    <!-- Stock Match / Reconciliation Bar -->
+                    <div id="liveStockReconciliationBar"
+                        style="background:#f8fafc;border-bottom:1px solid #e2e8f0;padding:10px 16px;font-size:12px;color:#334155;">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between;">
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                                <span>Pack (+): <strong id="lsTotalPacked" style="color:#16a34a;">0</strong></span>
+                                <span>+</span>
+                                <span>Return (+): <strong id="lsTotalReturn" style="color:#0284c7;">0</strong></span>
+                                <span>-</span>
+                                <span>Challan (-): <strong id="lsTotalChallan" style="color:#dc2626;">0</strong></span>
+                                <span>=</span>
+                                <span>Net Formula: <strong id="lsNetFormula" style="color:#0f172a;">0</strong></span>
+                                <span style="color:#cbd5e1;">|</span>
+                                <span>+Stock: <strong id="lsPositiveStock" style="color:#15803d;">0</strong></span>
+                                <span>-Stock: <strong id="lsNegativeStock" style="color:#b91c1c;">0</strong></span>
+                            </div>
+                            <div id="lsMatchStatusWrap" style="display:flex;align-items:center;gap:8px;">
+                                <span id="lsMatchStatusBadge"
+                                    style="padding:3px 9px;border-radius:999px;font-weight:700;font-size:11px;background:#e2e8f0;color:#334155;">Checking...</span>
+                                <button type="button" id="lsMismatchToggleBtn" onclick="toggleLiveStockMismatchPanel()"
+                                    style="display:none;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:3px 9px;font-size:11px;font-weight:600;color:#1e293b;cursor:pointer;">
+                                    Mismatch Details
+                                </button>
+                            </div>
+                        </div>
+                        <div id="lsMismatchDetails"
+                            style="display:none;margin-top:10px;padding:10px 12px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+                        </div>
+                    </div>
+
                     <!-- Date Filter Bar -->
                     <div id="liveStockFilterBar"
                         style="display:none;background:#fff;padding:12px;border-radius:8px;box-shadow:var(--shadow-sm);margin-bottom:12px;border:1px solid #eee;margin: 16px;">
