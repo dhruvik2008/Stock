@@ -1584,12 +1584,14 @@ function showErrorToast(msg) {
         designs = JSON.parse(localStorage.getItem('vastra_designs') || '[]');
     }
 
-    // Refresh display
+    // Refresh display: keep active user logged in across refresh without re-prompting PIN
     const authSuccess = localStorage.getItem('vastra_auth_success');
+    const sessionActive = localStorage.getItem('vastra_session');
+    const currentUser = localStorage.getItem('vastra_currentUser');
 
-    if (authSuccess === 'true') {
-        // Even if session was active, force re-selection on refresh for security
-        // (User asked why last login comes back on refresh)
+    if (authSuccess === 'true' && sessionActive === 'active' && currentUser) {
+        goToDashboard();
+    } else if (authSuccess === 'true') {
         document.getElementById('authWrapper').style.display = 'flex';
         showPage('userSelectPage');
     } else {
