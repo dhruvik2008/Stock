@@ -344,6 +344,13 @@ function syncToFirebase(key) {
         }, (error, committed, snapshot) => {
             if (error) {
                 console.error(`Sync transaction failed for ${key}:`, error);
+                // Retry once after 3s on transient disconnect
+                setTimeout(() => {
+                    if (fbReady && fbConnected && !_suppressFirebaseWrite) {
+                        _lastLocalJSON[key] = '';
+                        syncToFirebase(key);
+                    }
+                }, 3000);
             } else if (committed) {
                 const finalData = snapshot.val();
                 const finalJSON = JSON.stringify(finalData);
@@ -373,44 +380,81 @@ window.syncDesignsToFirebaseManual = async function () {
         try {
             const localDesigns = await VastraDB.getAll();
             const localDataStr = JSON.stringify(localDesigns);
-
             if (localDataStr === _lastLocalJSON['vastra_designs']) return;
 
             updateSyncStatus('syncing');
 
-            fbDB.ref(`vastra_shared_data/vastra_designs`).transaction((currentCloudData) => {
-                if (!currentCloudData) return localDesigns;
-                // Convert object form to array if necessary (Firebase RTDB quirk)
-                let fbData = currentCloudData;
-                if (!Array.isArray(fbData) && typeof fbData === 'object') fbData = Object.values(fbData);
-                return smartMerge(localDesigns, fbData);
-            }, async (error, committed, snapshot) => {
-                if (error) {
-                    console.error('Design sync transaction failed:', error);
-                } else if (committed) {
-                    const finalData = snapshot.val();
-                    let fbData = finalData;
-                    if (!Array.isArray(fbData) && typeof fbData === 'object') fbData = Object.values(fbData);
+            // Read current cloud snapshot once and push ONLY changed items individually
+            // This prevents giant multi-MB RTDB transactions that cause Error: disconnect
+            const snap = await fbDB.ref(`vastra_shared_data/vastra_designs`).once('value');
+            const rawCloud = snap.val();
+            const cloudById = new Map();
+            const staleKeysToRemove = [];
 
-                    const finalJSON = JSON.stringify(fbData);
-                    _lastLocalJSON['vastra_designs'] = finalJSON;
-
-                    if (finalJSON !== localDataStr) {
-                        _suppressFirebaseWrite = true;
-                        await VastraDB.saveAll(fbData);
-                        _suppressFirebaseWrite = false;
-                        console.log('✅ designs synced & merged with cloud updates');
-                        if (typeof refreshUIForKey === 'function') refreshUIForKey('vastra_designs');
+            if (rawCloud && typeof rawCloud === 'object') {
+                Object.entries(rawCloud).forEach(([k, val]) => {
+                    if (!val || val.id == null) return;
+                    const existing = cloudById.get(val.id);
+                    if (!existing) {
+                        cloudById.set(val.id, { key: k, item: val });
                     } else {
-                        console.log('✅ designs synced to cloud');
+                        const valTime = val.updatedAt || 0;
+                        const extTime = existing.item.updatedAt || 0;
+                        const valIsIdKey = String(k) === String(val.id);
+                        const extIsIdKey = String(existing.key) === String(existing.item.id);
+                        if (valTime > extTime || (valTime === extTime && valIsIdKey && !extIsIdKey)) {
+                            staleKeysToRemove.push(existing.key);
+                            cloudById.set(val.id, { key: k, item: val });
+                        } else {
+                            staleKeysToRemove.push(k);
+                        }
+                    }
+                });
+            }
+
+            const itemsToPush = [];
+            for (const localItem of localDesigns) {
+                if (!localItem || localItem.id == null) continue;
+                const cloudEntry = cloudById.get(localItem.id);
+                if (!cloudEntry) {
+                    itemsToPush.push(localItem);
+                } else {
+                    const localTime = localItem.updatedAt || 0;
+                    const cloudTime = cloudEntry.item.updatedAt || 0;
+                    const markDiff = (localItem.markAs || 'vendor') !== (cloudEntry.item.markAs || 'vendor');
+                    const delDiff = !!localItem.deleted !== !!cloudEntry.item.deleted;
+                    if (localTime > cloudTime || (localTime === cloudTime && (markDiff || delDiff))) {
+                        itemsToPush.push(localItem);
+                        if (String(cloudEntry.key) !== String(localItem.id)) {
+                            staleKeysToRemove.push(cloudEntry.key);
+                        }
                     }
                 }
-                updateSyncStatus('online');
-            });
+            }
+
+            // Push changed items in small chunks to avoid WebSocket saturation
+            const CHUNK_SIZE = 5;
+            for (let i = 0; i < itemsToPush.length; i += CHUNK_SIZE) {
+                const chunk = itemsToPush.slice(i, i + CHUNK_SIZE);
+                await Promise.all(chunk.map(item =>
+                    fbDB.ref(`vastra_shared_data/vastra_designs/${item.id}`).set(item)
+                ));
+            }
+
+            if (staleKeysToRemove.length > 0) {
+                await Promise.all(staleKeysToRemove.map(k =>
+                    fbDB.ref(`vastra_shared_data/vastra_designs/${k}`).remove().catch(() => { })
+                ));
+            }
+
+            _lastLocalJSON['vastra_designs'] = localDataStr;
+            console.log(`✅ designs synced safely (${itemsToPush.length} item(s) pushed)`);
         } catch (e) {
             console.error("Manual sync designs error:", e);
+        } finally {
+            updateSyncStatus(fbConnected ? 'online' : 'offline');
         }
-    }, 150); // Super fast: 150ms debounce
+    }, 200);
 }
 
 // ── Background Deep Sync (Every 30s as safety net) ──────────
@@ -513,6 +557,7 @@ function refreshUIForKey(key) {
                         if (isSectionVisible('designsSection') && typeof renderDesignsTable === 'function' && !modalOpen) {
                             renderDesignsTable(true); // Preserve scroll position
                         }
+                        if (isSectionVisible('liveStockSection') && typeof renderLiveStock === 'function') renderLiveStock(true);
                         if (isSectionVisible('lowStockSection') && typeof renderLowStockAlert === 'function') renderLowStockAlert();
                         if (isSectionVisible('minLowStockSection') && typeof renderMinLowStock === 'function') renderMinLowStock();
                         if (typeof updateStats === 'function') updateStats();
