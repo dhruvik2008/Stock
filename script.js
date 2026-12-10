@@ -87,24 +87,181 @@ const debouncedRenderSRList = debounce(() => renderSRList(), 250);
 const debouncedRenderLiveStock = debounce(() => renderLiveStock(false), 250);
 const debouncedFilterMinLowStockCards = debounce(() => filterMinLowStockCards(), 200);
 
-// ── SMART IN-MEMORY CACHE FOR FAST STOCK CALCULATION ──
+// ── SMART IN-MEMORY CACHE & O(1) INDEXES FOR FAST STOCK CALCULATION ──
 let _cachedPacks = null;
 let _cachedChallans = null;
 let _cachedReturns = null;
 let _stockCache = new Map();
+let _stockIndexBuilt = false;
+let _stockTotalsByActiveId = new Map();
+let _stockTotalsByOrphanId = new Map();
+let _stockTotalsByOrphanName = new Map();
+let _activeDesignById = new Map();
+let _activeDesignByName = new Map();
+let _designImgMap = new Map();
+let _designHsnMap = new Map();
+let _designLookupValid = false;
+
+window._dirtySections = {
+    designsSection: false,
+    challansSection: false,
+    packSection: false,
+    salesReturnSection: false
+};
+
+function markSectionDirty(sectionId) {
+    if (sectionId) window._dirtySections[sectionId] = true;
+}
 
 function invalidateStockCache() {
     _cachedPacks = null;
     _cachedChallans = null;
     _cachedReturns = null;
     _stockCache.clear();
+    _stockIndexBuilt = false;
+    _stockTotalsByActiveId.clear();
+    _stockTotalsByOrphanId.clear();
+    _stockTotalsByOrphanName.clear();
+    _designLookupValid = false;
+}
+
+function ensureDesignLookups() {
+    if (_designLookupValid) return;
+    _designLookupValid = true;
+    const arr = Array.isArray(designs) ? designs : [];
+    _activeDesignById.clear();
+    _activeDesignByName.clear();
+    _designImgMap.clear();
+    _designHsnMap.clear();
+    for (let i = 0; i < arr.length; i++) {
+        const d = arr[i];
+        if (!d || d.deleted) continue;
+        const idStr = String(d.id);
+        _activeDesignById.set(idStr, d);
+        if (d.name && !_activeDesignByName.has(d.name)) {
+            _activeDesignByName.set(d.name, d);
+        }
+        if (d.imgSrc) _designImgMap.set(idStr, d.imgSrc);
+        if (d.hsn && d.hsn !== '–') _designHsnMap.set(idStr, d.hsn);
+    }
 }
 
 function getCachedStockData() {
-    if (!_cachedPacks) _cachedPacks = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
-    if (!_cachedChallans) _cachedChallans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
-    if (!_cachedReturns) _cachedReturns = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]');
+    const mem = (typeof window !== 'undefined' && window._vastraMemStore) ? window._vastraMemStore : null;
+    if (!_cachedPacks) {
+        _cachedPacks = (mem && Array.isArray(mem.vastra_packs))
+            ? mem.vastra_packs
+            : JSON.parse(localStorage.getItem('vastra_packs') || '[]');
+    }
+    if (!_cachedChallans) {
+        _cachedChallans = (mem && Array.isArray(mem.vastra_challans))
+            ? mem.vastra_challans
+            : ((typeof challans !== 'undefined' && Array.isArray(challans))
+                ? challans
+                : JSON.parse(localStorage.getItem('vastra_challans') || '[]'));
+    }
+    if (!_cachedReturns) {
+        _cachedReturns = (mem && Array.isArray(mem.vastra_salesReturns))
+            ? mem.vastra_salesReturns
+            : ((typeof salesReturns !== 'undefined' && Array.isArray(salesReturns))
+                ? salesReturns
+                : JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]'));
+    }
     return { packs: _cachedPacks, challans: _cachedChallans, returns: _cachedReturns };
+}
+
+function ensureStockTotalsIndex() {
+    ensureDesignLookups();
+    if (_stockIndexBuilt) return;
+    _stockIndexBuilt = true;
+    _stockTotalsByActiveId.clear();
+    _stockTotalsByOrphanId.clear();
+    _stockTotalsByOrphanName.clear();
+
+    const { packs, challans: chList, returns } = getCachedStockData();
+    const creditMap = (map, key, inQty, outQty) => {
+        let entry = map.get(key);
+        if (!entry) {
+            entry = { stockIn: 0, stockOut: 0, available: 0 };
+            map.set(key, entry);
+        }
+        if (inQty) entry.stockIn += inQty;
+        if (outQty) entry.stockOut += outQty;
+        entry.available = entry.stockIn - entry.stockOut;
+    };
+
+    const indexRecords = (records, isPack, isOut) => {
+        for (let i = 0; i < records.length; i++) {
+            const rec = records[i];
+            if (!rec || rec.deleted || !rec.items) continue;
+            for (let j = 0; j < rec.items.length; j++) {
+                const item = rec.items[j];
+                const qty = parseInt(item.qty, 10) || 0;
+                if (qty === 0) continue;
+                const inQty = isOut ? 0 : qty;
+                const outQty = isOut ? qty : 0;
+                const itemName = isPack ? (item.name || item.designName || '') : (item.designName || item.name || '');
+                const idKey = (item.designId !== undefined && item.designId !== null && item.designId !== '') ? String(item.designId) : '';
+                const dById = idKey ? _activeDesignById.get(idKey) : null;
+                const dByName = itemName ? _activeDesignByName.get(itemName) : null;
+
+                if (dById || dByName) {
+                    if (dById) creditMap(_stockTotalsByActiveId, String(dById.id), inQty, outQty);
+                    if (dByName && (!dById || dByName.id !== dById.id)) {
+                        creditMap(_stockTotalsByActiveId, String(dByName.id), inQty, outQty);
+                    }
+                } else {
+                    if (idKey) creditMap(_stockTotalsByOrphanId, idKey, inQty, outQty);
+                    if (itemName) creditMap(_stockTotalsByOrphanName, itemName, inQty, outQty);
+                }
+            }
+        }
+    };
+
+    indexRecords(packs, true, false);
+    indexRecords(returns, false, false);
+    indexRecords(chList, false, true);
+}
+
+// Reusable fast pagination for long card lists (Challans, Packs, Sales Returns)
+const _paginatedState = {};
+function renderPaginatedCardList(listEl, items, buildHtmlFn, stateKey, initialBatch = 60, loadMoreStep = 80) {
+    _paginatedState[stateKey] = { items, buildHtmlFn, rendered: 0, listEl, loadMoreStep };
+    const firstSlice = items.slice(0, initialBatch);
+    _paginatedState[stateKey].rendered = firstSlice.length;
+
+    let html = firstSlice.map(buildHtmlFn).join('');
+    if (items.length > firstSlice.length) {
+        const remaining = items.length - firstSlice.length;
+        html += `<div id="loadMoreWrap_${stateKey}" style="text-align:center;padding:12px 0 24px;">
+            <button type="button" onclick="loadMorePaginatedCards('${stateKey}')"
+                style="background:#fff;border:1px solid #cbd5e1;color:#1e293b;border-radius:8px;padding:10px 20px;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.06);">
+                Show More (${Math.min(loadMoreStep, remaining)} of ${remaining} remaining)
+            </button>
+        </div>`;
+    }
+    listEl.innerHTML = html;
+}
+
+function loadMorePaginatedCards(stateKey) {
+    const st = _paginatedState[stateKey];
+    if (!st || !st.listEl) return;
+    const oldBtn = document.getElementById(`loadMoreWrap_${stateKey}`);
+    if (oldBtn) oldBtn.remove();
+
+    const nextSlice = st.items.slice(st.rendered, st.rendered + st.loadMoreStep);
+    st.rendered += nextSlice.length;
+    let html = nextSlice.map(st.buildHtmlFn).join('');
+    if (st.items.length > st.rendered) {
+        const remaining = st.items.length - st.rendered;
+        html += `<div id="loadMoreWrap_${stateKey}" style="text-align:center;padding:12px 0 24px;">
+            <button type="button" onclick="loadMorePaginatedCards('${stateKey}')"
+                style="background:#fff;border:1px solid #cbd5e1;color:#1e293b;border-radius:8px;padding:10px 20px;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.06);">
+                Show More (${Math.min(st.loadMoreStep, remaining)} of ${remaining} remaining)
+            </button>
+        </div>`;
+    }
+    st.listEl.insertAdjacentHTML('beforeend', html);
 }
 
 // ── STATE ─────────────────────────────────────────
@@ -480,6 +637,7 @@ function goToDashboard() {
         renderPermissionsTable();
     }
 
+    invalidateStockCache();
     renderDesignsTable();
     updateStats();
 }
@@ -563,10 +721,22 @@ function showSection(sectionId, sidebarEl) {
         if (el) el.style.display = (id === sectionId) ? 'block' : 'none';
 
         if (id === sectionId) {
-            if (id === 'designsSection') { renderDesignsTable(true); }
-            if (id === 'challansSection' && typeof renderChallanList === 'function') { renderChallanList(); }
-            if (id === 'packSection' && typeof renderPackList === 'function') { renderPackList(); }
-            if (id === 'salesReturnSection' && typeof renderSRList === 'function') { renderSRList(); }
+            if (id === 'designsSection' && (window._dirtySections.designsSection || !document.getElementById('designsGrid')?.children.length)) {
+                window._dirtySections.designsSection = false;
+                renderDesignsTable(true);
+            }
+            if (id === 'challansSection' && (window._dirtySections.challansSection || !document.getElementById('challanList')?.children.length) && typeof renderChallanList === 'function') {
+                window._dirtySections.challansSection = false;
+                renderChallanList();
+            }
+            if (id === 'packSection' && (window._dirtySections.packSection || !document.getElementById('packList')?.children.length) && typeof renderPackList === 'function') {
+                window._dirtySections.packSection = false;
+                renderPackList();
+            }
+            if (id === 'salesReturnSection' && (window._dirtySections.salesReturnSection || !document.getElementById('srList')?.children.length) && typeof renderSRList === 'function') {
+                window._dirtySections.salesReturnSection = false;
+                renderSRList();
+            }
             if (id === 'liveStockSection') { invalidateStockCache(); renderLiveStock(); }
             if (id === 'lowStockSection') { invalidateStockCache(); renderLowStockAlert(); }
             if (id === 'minLowStockSection') { invalidateStockCache(); renderMinLowStock(); }
@@ -990,6 +1160,7 @@ async function saveDesign() {
             console.warn("LocalStorage quota exceeded, but data is in memory/IndexedDB", storageErr);
         }
 
+        invalidateStockCache();
         closeAddDesignModal();
         renderDesignsTable();
         updateStats();
@@ -1384,6 +1555,7 @@ async function deleteDesign(id) {
         console.warn("Delete sync warning:", e);
     }
 
+    invalidateStockCache();
     renderDesignsTable();
     updateStats();
 }
@@ -1401,32 +1573,50 @@ function updateStats() {
     if (el) el.textContent = getUniqueActiveDesignsList().length;
 }
 
-// ── HELPER: get design image by ID ────────────────
+// ── HELPER: get design image by ID (O(1) cached) ────────────────
 function getDesignImg(designId) {
-    const d = designs.find(x => x.id === parseInt(designId) && !x.deleted);
-    return (d && d.imgSrc) ? d.imgSrc : '';
+    if (designId === undefined || designId === null || designId === '') return '';
+    ensureDesignLookups();
+    return _designImgMap.get(String(parseInt(designId, 10) || designId)) || '';
 }
 
 function getDesignHSN(designId) {
-    const d = designs.find(x => x.id === parseInt(designId) && !x.deleted);
-    return (d && d.hsn && d.hsn !== '–') ? d.hsn : '';
+    if (designId === undefined || designId === null || designId === '') return '';
+    ensureDesignLookups();
+    return _designHsnMap.get(String(parseInt(designId, 10) || designId)) || '';
 }
 
-// ── HELPER: get stock for a design (Cached & Fast) ───────────────
-// Stock IN = Pack Design quantity, Stock OUT = Delivery Challan quantity
+// ── HELPER: get stock for a design (O(1) Indexed & Cached) ───────────────
+// Stock IN = Pack Design + Sales Return quantity, Stock OUT = Delivery Challan quantity
 function getDesignStock(designIdOrName, size = null, color = null) {
     const cacheKey = `${designIdOrName}_${size || ''}_${color || ''}`;
     if (_stockCache.has(cacheKey)) {
         return _stockCache.get(cacheKey);
     }
 
+    if (!size && !color) {
+        ensureStockTotalsIndex();
+        const keyStr = String(designIdOrName || '');
+        const d = _activeDesignById.get(keyStr) || _activeDesignByName.get(designIdOrName);
+        let result = null;
+        if (d) {
+            result = _stockTotalsByActiveId.get(String(d.id)) || { stockIn: 0, stockOut: 0, available: 0 };
+        } else if (typeof designIdOrName === 'number') {
+            result = _stockTotalsByOrphanId.get(keyStr) || { stockIn: 0, stockOut: 0, available: 0 };
+        } else {
+            result = _stockTotalsByOrphanName.get(designIdOrName) || { stockIn: 0, stockOut: 0, available: 0 };
+        }
+        _stockCache.set(cacheKey, result);
+        return result;
+    }
+
     const { packs, challans, returns } = getCachedStockData();
+    ensureDesignLookups();
 
     // If we only have name, try to find the ID from global designs array
     let designId = null;
     let designName = null;
-    // We only use non-deleted designs for new stock lookups
-    const d = designs.find(x => (x.id == designIdOrName || x.name === designIdOrName) && !x.deleted);
+    const d = _activeDesignById.get(String(designIdOrName || '')) || _activeDesignByName.get(designIdOrName);
     if (d) {
         designId = d.id;
         designName = d.name;
@@ -1487,9 +1677,7 @@ function getDesignStock(designIdOrName, size = null, color = null) {
 }
 
 function getDesignSizeWiseStock(designIdOrName) {
-    const packs = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
-    const challans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
-    const returns = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]');
+    const { packs, challans, returns } = getCachedStockData();
 
     let designId = null;
     let designName = null;
@@ -1969,6 +2157,7 @@ function saveChallan() {
         };
         challans.push(challan);
         localStorage.setItem('vastra_challans', JSON.stringify(challans));
+        invalidateStockCache();
         console.log('Challan saved to localStorage:', challan.number);
         closeChallan();
         renderChallanList();
@@ -2011,7 +2200,8 @@ function renderChallanList() {
         return;
     }
 
-    list.innerHTML = filteredChallans.slice().reverse().map(c => {
+    const reversed = filteredChallans.slice().reverse();
+    renderPaginatedCardList(list, reversed, c => {
         const firstItem = (c.items && c.items.length > 0) ? c.items[0] : null;
         const img = firstItem ? getDesignImg(firstItem.designId) : '';
 
@@ -2033,7 +2223,7 @@ function renderChallanList() {
         return `
         <div class="challan-card" onclick="openChallanDetail(${c.id})" style="display:flex;align-items:center;padding:12px;cursor:pointer;background:#fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,0.1);margin-bottom:10px;">
             <div style="width:52px;height:52px;background:#f5f5f5;border-radius:6px;display:flex;align-items:center;justify-content:center;margin-right:12px;overflow:hidden;flex-shrink:0;border:1px solid #eee;">
-                ${img ? `<img src="${img}" style="width:100%;height:100%;object-fit:cover"/>` : `<i class="fa fa-file-invoice" style="color:#ccc"></i>`}
+                ${img ? `<img src="${img}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover"/>` : `<i class="fa fa-file-invoice" style="color:#ccc"></i>`}
             </div>
             <div style="flex:1;">
                 <div style="font-weight:700;font-size:15px;color:#111">${c.number} - <span style="color:var(--blue)">${designName}</span></div>
@@ -2053,7 +2243,7 @@ function renderChallanList() {
                 <i class="fa fa-chevron-right" style="color:#ccc;font-size:14px;margin-left:4px"></i>
             </div>
         </div>`;
-    }).join('');
+    }, 'challans');
 }
 
 function sumQty(challan) {
@@ -3401,7 +3591,9 @@ function savePackDesign() {
     const dateTime = document.getElementById('pdDateTime').value;
     const note = document.getElementById('pdNote').value;
 
-    const vastra_packs = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
+    const vastra_packs = (window._vastraMemStore && Array.isArray(window._vastraMemStore.vastra_packs))
+        ? window._vastraMemStore.vastra_packs.slice()
+        : JSON.parse(localStorage.getItem('vastra_packs') || '[]');
     const pack = {
         id: activeEditingPackId || Date.now(),
         customerId: packSelectedCustomerId,
@@ -3421,6 +3613,7 @@ function savePackDesign() {
         vastra_packs.push(pack);
     }
     localStorage.setItem('vastra_packs', JSON.stringify(vastra_packs));
+    invalidateStockCache();
 
     closePackDesign();
     const msg = activeEditingPackId ? "Pack updated successfully! 🔄" : "Pack saved successfully! 📦";
@@ -3432,7 +3625,9 @@ function deletePackFromModal() {
     if (!activeEditingPackId) return;
     if (!confirm('Are you sure you want to delete this pack?')) return;
 
-    let vastra_packs = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
+    let vastra_packs = (window._vastraMemStore && Array.isArray(window._vastraMemStore.vastra_packs))
+        ? window._vastraMemStore.vastra_packs.slice()
+        : JSON.parse(localStorage.getItem('vastra_packs') || '[]');
     const p = vastra_packs.find(x => x.id === activeEditingPackId);
     if (p) {
         p.deleted = true;
@@ -3441,6 +3636,7 @@ function deletePackFromModal() {
         vastra_packs = vastra_packs.filter(p => p.id !== activeEditingPackId);
     }
     localStorage.setItem('vastra_packs', JSON.stringify(vastra_packs));
+    invalidateStockCache();
 
     closePackDesign();
     showToast(`Pack deleted! 🗑️`);
@@ -3448,7 +3644,9 @@ function deletePackFromModal() {
 }
 
 function renderPackList() {
-    const packs = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
+    const packs = (window._vastraMemStore && Array.isArray(window._vastraMemStore.vastra_packs))
+        ? window._vastraMemStore.vastra_packs
+        : JSON.parse(localStorage.getItem('vastra_packs') || '[]');
     const listEl = document.getElementById('packList');
     const emptyEl = document.getElementById('packEmpty');
     const searchInput = document.getElementById('packSearchInput');
@@ -3481,28 +3679,17 @@ function renderPackList() {
         return;
     }
 
-    let html = '';
-    // Reverse the filtered array to display nearest first
-    mappedPacks.slice().reverse().forEach(({ pack: p, packNum }) => {
-        const totalQty = p.items.reduce((s, i) => s + parseInt(i.qty), 0);
+    ensureDesignLookups();
+    const reversed = mappedPacks.slice().reverse();
+    renderPaginatedCardList(listEl, reversed, ({ pack: p, packNum }) => {
+        const totalQty = (p.items || []).reduce((s, i) => s + (parseInt(i.qty, 10) || 0), 0);
 
-        // Get first item image
-        const firstItem = p.items[0];
+        const firstItem = (p.items && p.items[0]) || null;
         const img = firstItem ? getDesignImg(firstItem.designId) : '';
+        const firstDesignObj = firstItem && firstItem.designId != null ? _activeDesignById.get(String(firstItem.designId)) : null;
 
-        // Calculate total available stock based on unique designs in this pack
-        let totalAvail = 0;
-        const seenDesigns = new Set();
         const itemSummaries = [];
-
-        p.items.forEach(item => {
-            if (item.name && !seenDesigns.has(item.name)) {
-                // Get absolute total stock for this design (ignoring size/color)
-                const st = getDesignStock(item.name);
-                totalAvail += st.available;
-                seenDesigns.add(item.name);
-            }
-
+        (p.items || []).forEach(item => {
             if (item.qty > 0) {
                 const sizeTag = item.size ? ` (${item.size})` : '';
                 itemSummaries.push(`${item.qty}${sizeTag}`);
@@ -3510,15 +3697,15 @@ function renderPackList() {
         });
         const itemsText = itemSummaries.join(', ');
 
-        html += `
+        return `
         <div onclick="editPack(${p.id})" style="background:#fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,0.1);margin-bottom:12px;display:flex;align-items:center;padding:12px 16px;cursor:pointer;position:relative;">
             <div style="width:52px;height:52px;background:#f5f5f5;border-radius:6px;display:flex;align-items:center;justify-content:center;margin-right:16px;overflow:hidden;flex-shrink:0;border:1px solid #eee;">
-                ${img ? `<img src="${img}" style="width:100%;height:100%;object-fit:cover"/>` : `<i class="fa fa-tshirt" style="color:#ccc"></i>`}
+                ${img ? `<img src="${img}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover"/>` : `<i class="fa fa-tshirt" style="color:#ccc"></i>`}
             </div>
             <div style="flex:1;">
                 <div style="font-size:11px;color:#888;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:2px">${packNum}</div>
                 <div style="font-size:15px;color:#111;font-weight:bold;margin-bottom:4px">
-                    ${firstItem ? (designs.find(d => d.id === firstItem.designId)?.name || firstItem.name) : 'No Design'}
+                    ${firstItem ? (firstDesignObj?.name || firstItem.name) : 'No Design'}
                     <span style="background:#e1f0f8; color:#0077c2; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:bold; margin-left:8px; border:1px solid #b3d7ef; vertical-align:middle;">
                         <i class="fa fa-user" style="font-size:9px;"></i> ${(p.createdBy || 'Admin').toUpperCase()}
                     </span>
@@ -3533,13 +3720,13 @@ function renderPackList() {
             </div>
             <i class="fa fa-chevron-right" style="color:#ccc;font-size:14px;"></i>
         </div>`;
-    });
-
-    listEl.innerHTML = html;
+    }, 'packs');
 }
 
 function editPack(id) {
-    const packs = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
+    const packs = (window._vastraMemStore && Array.isArray(window._vastraMemStore.vastra_packs))
+        ? window._vastraMemStore.vastra_packs
+        : JSON.parse(localStorage.getItem('vastra_packs') || '[]');
     const pack = packs.find(p => p.id === id);
     if (!pack) return;
 
@@ -4084,6 +4271,7 @@ function saveSalesReturn() {
         };
         salesReturns.push(sr);
         localStorage.setItem('vastra_salesReturns', JSON.stringify(salesReturns));
+        invalidateStockCache();
         closeSalesReturn();
         renderSRList();
         showToast('Sales Return saved! ↩️');
@@ -4110,9 +4298,9 @@ function renderSRList() {
     }
     empty.style.display = 'none';
 
-    let filteredSRs = salesReturns;
+    let filteredSRs = salesReturns.filter(sr => !sr.deleted);
     if (query) {
-        filteredSRs = salesReturns.filter(sr =>
+        filteredSRs = filteredSRs.filter(sr =>
             (sr.number && sr.number.toLowerCase().includes(query)) ||
             (sr.customerName && sr.customerName.toLowerCase().includes(query)) ||
             (sr.items && sr.items.some(i => i.designName && i.designName.toLowerCase().includes(query)))
@@ -4124,7 +4312,8 @@ function renderSRList() {
         return;
     }
 
-    list.innerHTML = filteredSRs.slice().reverse().map(sr => {
+    const reversed = filteredSRs.slice().reverse();
+    renderPaginatedCardList(list, reversed, sr => {
         const firstItem = (sr.items && sr.items.length > 0) ? sr.items[0] : null;
         const img = firstItem ? getDesignImg(firstItem.designId) : '';
 
@@ -4137,7 +4326,7 @@ function renderSRList() {
         return `
         <div class="challan-card" onclick="openSRDetail(${sr.id})" style="display:flex;align-items:center;padding:12px;cursor:pointer;background:#fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,0.1);margin-bottom:10px;">
             <div style="width:52px;height:52px;background:#FFF3E0;border-radius:6px;display:flex;align-items:center;justify-content:center;margin-right:12px;overflow:hidden;flex-shrink:0;border:1px solid #FFE0B2;">
-                ${img ? `<img src="${img}" style="width:100%;height:100%;object-fit:cover"/>` : `<i class="fa fa-undo-alt" style="color:#fb8c00"></i>`}
+                ${img ? `<img src="${img}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover"/>` : `<i class="fa fa-undo-alt" style="color:#fb8c00"></i>`}
             </div>
             <div style="flex:1;">
                 <div style="font-weight:700;font-size:15px;color:#111">${sr.number} - <span style="color:#e65100">${designName}</span></div>
@@ -4157,7 +4346,7 @@ function renderSRList() {
                 <i class="fa fa-chevron-right" style="color:#ccc;font-size:14px;margin-left:4px"></i>
             </div>
         </div>`;
-    }).join('');
+    }, 'salesReturns');
 }
 
 function srSumQty(sr) {
@@ -4881,17 +5070,25 @@ function computeLiveStockReconciliation(activeDesigns) {
         unlinkedMap.get(key)[field] += qty;
     };
 
+    const activeById = new Map();
+    const activeByName = new Map();
+    for (let i = 0; i < activeDesigns.length; i++) {
+        const d = activeDesigns[i];
+        if (!d) continue;
+        if (d.id != null) activeById.set(String(d.id), d);
+        if (d.name && !activeByName.has(d.name)) activeByName.set(d.name, d);
+    }
+
     const findMatchedDesigns = (item, primaryField) => {
         const itemName = primaryField === 'packed'
             ? (item.name || item.designName || '')
             : (item.designName || item.name || '');
         const matches = [];
-        for (let k = 0; k < activeDesigns.length; k++) {
-            const d = activeDesigns[k];
-            if ((d.id && item.designId == d.id) || (d.name && itemName === d.name)) {
-                matches.push(d);
-            }
-        }
+        const idStr = (item.designId !== undefined && item.designId !== null && item.designId !== '') ? String(item.designId) : '';
+        const dById = idStr ? activeById.get(idStr) : null;
+        const dByName = itemName ? activeByName.get(itemName) : null;
+        if (dById) matches.push(dById);
+        if (dByName && (!dById || dByName.id !== dById.id)) matches.push(dByName);
         return { itemName, matches };
     };
 
@@ -5458,7 +5655,9 @@ function changeLSTab(tabName, el) {
     if (!currentLSDesign) return;
 
     // Gather records
-    const packs = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
+    const packs = (window._vastraMemStore && Array.isArray(window._vastraMemStore.vastra_packs))
+        ? window._vastraMemStore.vastra_packs
+        : JSON.parse(localStorage.getItem('vastra_packs') || '[]');
     const challans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
     const returns = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]');
 
@@ -5821,7 +6020,7 @@ function renderLowStockAlert() {
     resultsArea.innerHTML = '<div style="text-align:center;padding:50px;color:#888;"><i class="fa fa-spinner fa-spin fa-2x"></i><br/><br/>Analyzing 15-day sales patterns...</div>';
 
     setTimeout(() => {
-        const challans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
+        const { challans: cachedChallansList } = getCachedStockData();
 
         // Calculate date 15 days ago
         const fifteenDaysAgo = new Date();
@@ -5830,7 +6029,7 @@ function renderLowStockAlert() {
 
         const salesStats = {}; // designName -> last15DaySales
 
-        challans.forEach(c => {
+        cachedChallansList.forEach(c => {
             if (c.deleted) return;
             let cDate = parseDateDDMMYYYY(c.date || c.createdAt);
             cDate.setHours(0, 0, 0, 0);
