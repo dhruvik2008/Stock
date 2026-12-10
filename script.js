@@ -2076,27 +2076,71 @@ renderChallanList();
 let customers = JSON.parse(localStorage.getItem('vastra_customers') || '[]');
 
 function openCustomerSelect() {
-    renderCustomerSelectList();
+    const searchEl = document.getElementById('customerSelectSearchInput');
+    if (searchEl) searchEl.value = '';
+    renderCustomerSelectList('');
     document.getElementById('customerSelectModal').style.display = 'flex';
     document.body.style.overflow = 'hidden';
+    if (searchEl) setTimeout(() => searchEl.focus(), 50);
+}
+
+function openCustomerSelectForDetail() {
+    if (!currentDetailChallan) return;
+    window._challanDetailCustomerPick = true;
+    window._packCustomerPick = false;
+    window._srCustomerPick = false;
+    openCustomerSelect();
+}
+
+function clearCustomerSelectSearch() {
+    const searchEl = document.getElementById('customerSelectSearchInput');
+    if (searchEl) {
+        searchEl.value = '';
+        searchEl.focus();
+    }
+    renderCustomerSelectList('');
 }
 
 function closeCustomerSelect() {
     document.getElementById('customerSelectModal').style.display = 'none';
-    document.body.style.overflow = 'hidden'; // keep challan modal scroll locked
+    document.body.style.overflow = 'hidden'; // keep parent modal scroll locked
+    window._challanDetailCustomerPick = false;
+    window._srCustomerPick = false;
+    window._packCustomerPick = false;
 }
 
-function renderCustomerSelectList() {
+function renderCustomerSelectList(searchQuery) {
     const list = document.getElementById('customerSelectList');
     const empty = document.getElementById('custSelectEmpty');
+    const searchEl = document.getElementById('customerSelectSearchInput');
+    const clearBtn = document.getElementById('customerSelectSearchClear');
+    const q = (typeof searchQuery === 'string' ? searchQuery : (searchEl ? searchEl.value : '')).trim().toLowerCase();
+
+    if (clearBtn) clearBtn.style.display = q ? 'inline-block' : 'none';
+
     if (customers.length === 0) {
         list.innerHTML = '';
         empty.style.display = 'block';
         return;
     }
     empty.style.display = 'none';
-    list.innerHTML = customers.map(c => {
-        const initials = c.name.charAt(0).toUpperCase();
+
+    const filtered = q
+        ? customers.filter(c =>
+            String(c.name || '').toLowerCase().includes(q) ||
+            String(c.mobile || '').toLowerCase().includes(q) ||
+            String(c.contact || '').toLowerCase().includes(q) ||
+            String(c.city || '').toLowerCase().includes(q)
+        )
+        : customers;
+
+    if (filtered.length === 0) {
+        list.innerHTML = '<div style="text-align:center;color:#888;padding:28px 12px;font-size:14px;">No matching customer found.</div>';
+        return;
+    }
+
+    list.innerHTML = filtered.map(c => {
+        const initials = (c.name || '?').charAt(0).toUpperCase();
         const avatarHTML = c.avatar
             ? `<img src="${c.avatar}" alt=""/>`
             : initials;
@@ -2200,8 +2244,9 @@ function saveCustomer() {
     renderCustomerSelectList(); // refresh list
     showToast('Customer added! 👍');
 
-    // Auto-select the newly added customer if we are making a challan
-    if (document.getElementById('challanModal').style.display === 'flex') {
+    // Auto-select the newly added customer if a customer picker is open
+    if (window._challanDetailCustomerPick || window._srCustomerPick || window._packCustomerPick ||
+        document.getElementById('challanModal').style.display === 'flex') {
         selectCustomer(customer.id);
     }
 }
@@ -2629,6 +2674,7 @@ function updateChallan() {
     const idx = challans.findIndex(c => c.id === currentDetailChallan.id);
     if (idx !== -1) { challans[idx] = { ...currentDetailChallan }; }
     localStorage.setItem('vastra_challans', JSON.stringify(challans));
+    invalidateStockCache();
     showToast('Challan updated! ✅');
     renderChallanList();
 }
@@ -3832,17 +3878,25 @@ function openCustomerSelectPack() {
     openCustomerSelect();
 }
 
-// Patch selectCustomer to handle SR and Pack mode
+// Patch selectCustomer to handle Challan Detail, SR, and Pack mode
 const _origSelectCustomer = selectCustomer;
 selectCustomer = function (id) {
-    if (window._srCustomerPick) {
+    if (window._challanDetailCustomerPick && currentDetailChallan) {
+        const c = customers.find(x => x.id === id);
+        if (!c) return;
+        currentDetailChallan.customerId = id;
+        currentDetailChallan.customerName = c.name;
+        const cdCustEl = document.getElementById('cdCustomer');
+        if (cdCustEl) cdCustEl.textContent = c.name;
+        closeCustomerSelect();
+        showToast(`Customer set to "${c.name}" — press UPDATE to save`);
+    } else if (window._srCustomerPick) {
         const c = customers.find(x => x.id === id);
         if (!c) return;
         srSelectedCustomerId = id;
         const el = document.getElementById('srCustomerDisplay');
         el.textContent = c.name;
         el.className = 'challan-selected';
-        window._srCustomerPick = false;
         closeCustomerSelect();
     } else if (window._packCustomerPick) {
         const c = customers.find(x => x.id === id);
@@ -3851,7 +3905,6 @@ selectCustomer = function (id) {
         const el = document.getElementById('packCustomerDisplay');
         el.textContent = c.name;
         el.className = 'challan-selected';
-        window._packCustomerPick = false;
         closeCustomerSelect();
     } else {
         _origSelectCustomer(id);
