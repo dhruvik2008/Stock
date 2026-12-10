@@ -70,7 +70,10 @@ function safeWriteLocalStorage(key, valueStr) {
     }
 }
 
+window._vastraMemStore = window._vastraMemStore || {};
+
 function safeWriteMemoryGlobal(key, parsed) {
+    if (key) window._vastraMemStore[key] = parsed;
     switch (key) {
         case 'vastra_challans': if (typeof challans !== 'undefined') challans = parsed; break;
         case 'vastra_salesReturns': if (typeof salesReturns !== 'undefined') salesReturns = parsed; break;
@@ -95,6 +98,7 @@ let _listenersStarted = false;
 let _pollerStarted = false;
 let _lastLocalJSON = {}; // Cache to avoid redundant stringify/parse
 let _lastCloudJSON = {}; // Cache raw cloud data to prevent redundant merging & re-renders
+let _lastPushedCloudJSON = {}; // Cache last cloud payload pushed by this client
 
 // ── Check if two design arrays have identical data ──
 function areDesignListsEqual(listA, listB) {
@@ -343,7 +347,16 @@ function startFirebaseListeners() {
             if (_suppressFirebaseWrite) return;
             try {
                 const rawVal = snapshot.val();
-                if (!rawVal) return;
+                const defaultVal = OBJECT_SYNC_KEYS.has(key) ? '{}' : '[]';
+                const memVal = window._vastraMemStore && window._vastraMemStore[key];
+                const localData = memVal !== undefined ? memVal : safeParseJSON(localStorage.getItem(key) || defaultVal, OBJECT_SYNC_KEYS.has(key) ? {} : []);
+                const localDataStr = JSON.stringify(localData);
+
+                if (!rawVal) {
+                    const hasLocal = isCollectionSyncKey(key) ? (Array.isArray(localData) && localData.length > 0) : (localData && Object.keys(localData).length > 0);
+                    if (hasLocal) syncToFirebase(key);
+                    return;
+                }
 
                 const fbData = isCollectionSyncKey(key) ? normalizeCollection(rawVal) : rawVal;
                 const fbDataStr = JSON.stringify(fbData);
@@ -352,9 +365,6 @@ function startFirebaseListeners() {
                 if (fbDataStr === _lastCloudJSON[key]) return;
                 _lastCloudJSON[key] = fbDataStr;
 
-                const defaultVal = OBJECT_SYNC_KEYS.has(key) ? '{}' : '[]';
-                const localDataStr = localStorage.getItem(key) || defaultVal;
-                const localData = safeParseJSON(localDataStr, OBJECT_SYNC_KEYS.has(key) ? {} : []);
                 const merged = smartMerge(localData, fbData, key);
                 const mergedStr = JSON.stringify(merged);
 
@@ -365,12 +375,15 @@ function startFirebaseListeners() {
                     console.log(`✨ Synced ${key} from Cloud`);
                     if (typeof refreshUIForKey === 'function') refreshUIForKey(key);
                 } else {
+                    safeWriteMemoryGlobal(key, merged);
                     _lastLocalJSON[key] = mergedStr;
                 }
 
                 // Only push back if local actually had newer/missing data that cloud doesn't have
                 if (hasUnsyncedLocalData(merged, fbData, key)) {
                     syncToFirebase(key);
+                } else {
+                    _lastPushedCloudJSON[key] = fbDataStr;
                 }
             } catch (e) {
                 console.error(`Listener ${key} error:`, e);
@@ -426,10 +439,14 @@ function syncToFirebase(key) {
 
     clearTimeout(_syncDebounceTimers[key]);
     _syncDebounceTimers[key] = setTimeout(() => {
-        const localDataRaw = localStorage.getItem(key);
-        if (!localDataRaw || localDataRaw === _lastLocalJSON[key]) return;
+        const memVal = window._vastraMemStore && window._vastraMemStore[key];
+        const fallbackRaw = localStorage.getItem(key);
+        const localData = memVal !== undefined
+            ? memVal
+            : safeParseJSON(fallbackRaw, OBJECT_SYNC_KEYS.has(key) ? {} : []);
+        const localDataRaw = memVal !== undefined ? JSON.stringify(memVal) : fallbackRaw;
+        if (!localDataRaw || localDataRaw === _lastPushedCloudJSON[key]) return;
 
-        const localData = safeParseJSON(localDataRaw, OBJECT_SYNC_KEYS.has(key) ? {} : []);
         updateSyncStatus('syncing');
 
         fbDB.ref(`vastra_shared_data/${key}`).transaction((currentCloudData) => {
@@ -442,7 +459,7 @@ function syncToFirebase(key) {
                 _syncRetryCounters[key] = attempt;
                 if (attempt <= 3) {
                     setTimeout(() => {
-                        delete _lastLocalJSON[key];
+                        delete _lastPushedCloudJSON[key];
                         syncToFirebase(key);
                     }, attempt * 1500);
                 } else {
@@ -455,6 +472,7 @@ function syncToFirebase(key) {
                 const finalJSON = JSON.stringify(finalData);
                 _lastLocalJSON[key] = finalJSON;
                 _lastCloudJSON[key] = finalJSON;
+                _lastPushedCloudJSON[key] = finalJSON;
 
                 // If cloud had newer/different items that were merged, update local storage
                 if (finalJSON !== localDataRaw) {
@@ -546,10 +564,15 @@ window.syncDesignsToFirebaseManual = async function () {
     }, 150); // Super fast: 150ms debounce
 }
 
-// ── Background Deep Sync (Every 2m as safety net) ──────────
+// ── Background Deep Sync (Every 5m as safety net) ──────────
 function startDeepSyncPoller() {
     if (_pollerStarted) return;
     _pollerStarted = true;
+    // Lightweight local pending queue check every 15s (zero network cost when idle)
+    setInterval(() => {
+        flushPendingSyncs();
+    }, 15000);
+
     setInterval(async () => {
         if (!fbReady || !fbConnected || _suppressFirebaseWrite) return;
 
@@ -627,7 +650,7 @@ function startDeepSyncPoller() {
         } finally {
             updateSyncStatus(fbConnected ? 'online' : 'offline');
         }
-    }, 120000); // 2-minute safety-net poll; real-time listeners handle immediate sync
+    }, 300000); // 5-minute safety-net poll; real-time listeners handle immediate sync
 }
 
 // ── UI Refresh ───────────────────────────────────
@@ -665,7 +688,10 @@ function refreshUIForKey(key) {
                         // Only re-render table if section is visible and modal is NOT open
                         const modalOpen = document.getElementById('addDesignModal')?.style.display === 'flex';
                         if (isSectionVisible('designsSection') && typeof renderDesignsTable === 'function' && !modalOpen) {
+                            if (window._dirtySections) window._dirtySections.designsSection = false;
                             renderDesignsTable(true); // Preserve scroll position
+                        } else if (typeof markSectionDirty === 'function') {
+                            markSectionDirty('designsSection');
                         }
                         refreshStockAndReportViews();
                         if (typeof updateStats === 'function') updateStats();
@@ -675,7 +701,12 @@ function refreshUIForKey(key) {
             case 'vastra_challans':
                 challans = safeParseJSON(localStorage.getItem('vastra_challans'), []);
                 if (typeof invalidateStockCache === 'function') invalidateStockCache();
-                if (isSectionVisible('challansSection') && typeof renderChallanList === 'function') renderChallanList();
+                if (isSectionVisible('challansSection') && typeof renderChallanList === 'function') {
+                    if (window._dirtySections) window._dirtySections.challansSection = false;
+                    renderChallanList();
+                } else if (typeof markSectionDirty === 'function') {
+                    markSectionDirty('challansSection');
+                }
                 if (typeof updateStats === 'function') updateStats();
                 // Refresh detail if open
                 if (typeof currentDetailChallan !== 'undefined' && currentDetailChallan && typeof renderChallanDetail === 'function') {
@@ -689,7 +720,12 @@ function refreshUIForKey(key) {
                 break;
             case 'vastra_packs':
                 if (typeof invalidateStockCache === 'function') invalidateStockCache();
-                if (isSectionVisible('packSection') && typeof renderPackList === 'function') renderPackList();
+                if (isSectionVisible('packSection') && typeof renderPackList === 'function') {
+                    if (window._dirtySections) window._dirtySections.packSection = false;
+                    renderPackList();
+                } else if (typeof markSectionDirty === 'function') {
+                    markSectionDirty('packSection');
+                }
                 refreshStockAndReportViews();
                 break;
             case 'vastra_customers':
@@ -704,7 +740,12 @@ function refreshUIForKey(key) {
             case 'vastra_salesReturns':
                 salesReturns = safeParseJSON(localStorage.getItem('vastra_salesReturns'), []);
                 if (typeof invalidateStockCache === 'function') invalidateStockCache();
-                if (isSectionVisible('salesReturnSection') && typeof renderSRList === 'function') renderSRList();
+                if (isSectionVisible('salesReturnSection') && typeof renderSRList === 'function') {
+                    if (window._dirtySections) window._dirtySections.salesReturnSection = false;
+                    renderSRList();
+                } else if (typeof markSectionDirty === 'function') {
+                    markSectionDirty('salesReturnSection');
+                }
                 refreshStockAndReportViews();
                 break;
             case 'vastra_invoices':
@@ -727,10 +768,75 @@ function refreshUIForKey(key) {
     }
 }
 
+// ── Manual Force Full Sync (Click Cloud icon) ──────
+window.forceFullCloudSync = async function () {
+    if (!fbReady) {
+        if (typeof showToast === 'function') showToast('Connecting to Cloud...');
+        return;
+    }
+    updateSyncStatus('syncing');
+    if (typeof showToast === 'function') showToast('Syncing latest data from Cloud... 🔄');
+    try {
+        _lastCloudJSON = {};
+        _lastPushedCloudJSON = {};
+        flushPendingSyncs();
+        const snapshot = await fbDB.ref('vastra_shared_data').once('value');
+        const cloudBatch = snapshot.val() || {};
+
+        SYNC_KEYS.forEach(key => {
+            const rawCloud = cloudBatch[key];
+            const defaultVal = OBJECT_SYNC_KEYS.has(key) ? {} : [];
+            const memVal = window._vastraMemStore && window._vastraMemStore[key];
+            const localData = memVal !== undefined ? memVal : safeParseJSON(localStorage.getItem(key), defaultVal);
+            if (rawCloud) {
+                const cloudData = isCollectionSyncKey(key) ? normalizeCollection(rawCloud) : rawCloud;
+                const merged = smartMerge(localData, cloudData, key);
+                const mergedJSON = JSON.stringify(merged);
+                _lastCloudJSON[key] = JSON.stringify(cloudData);
+                safeWriteLocalStorage(key, mergedJSON);
+                safeWriteMemoryGlobal(key, merged);
+                _lastLocalJSON[key] = mergedJSON;
+                if (typeof refreshUIForKey === 'function') refreshUIForKey(key);
+                if (hasUnsyncedLocalData(merged, cloudData, key)) syncToFirebase(key);
+            } else if ((Array.isArray(localData) && localData.length > 0) || (!Array.isArray(localData) && Object.keys(localData || {}).length > 0)) {
+                syncToFirebase(key);
+            }
+        });
+
+        if (cloudBatch['vastra_designs'] && typeof VastraDB !== 'undefined') {
+            const fbData = normalizeDesignsArray(cloudBatch['vastra_designs']);
+            const localDesigns = await VastraDB.getAll();
+            const merged = smartMerge(localDesigns, fbData, 'vastra_designs');
+            if (typeof window.deduplicateActiveDesigns === 'function') window.deduplicateActiveDesigns(merged);
+            merged.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
+            _suppressFirebaseWrite = true;
+            try { await VastraDB.saveAll(merged); } finally { _suppressFirebaseWrite = false; }
+            if (typeof refreshUIForKey === 'function') refreshUIForKey('vastra_designs');
+            if (!areDesignListsEqual(fbData, merged)) window.syncDesignsToFirebaseManual();
+        }
+        if (typeof invalidateStockCache === 'function') invalidateStockCache();
+        refreshStockAndReportViews();
+        if (typeof showToast === 'function') showToast('Cloud Sync Complete! ✅');
+    } catch (e) {
+        console.error('Force sync error:', e);
+        if (typeof showToast === 'function') showToast('Sync error: ' + e.message);
+    } finally {
+        updateSyncStatus(fbConnected ? 'online' : 'offline');
+    }
+};
+
 // ── Override localStorage.setItem ────────────────
 const _originalSetItem = localStorage.setItem.bind(localStorage);
 localStorage.setItem = function (key, value) {
-    _originalSetItem(key, value);
+    if (SYNC_KEYS.includes(key)) {
+        const parsed = safeParseJSON(value, OBJECT_SYNC_KEYS.has(key) ? {} : []);
+        window._vastraMemStore[key] = parsed;
+    }
+    try {
+        _originalSetItem(key, value);
+    } catch (e) {
+        console.warn(`LocalStorage quota warning on setItem(${key}):`, e);
+    }
 
     if (SYNC_KEYS.includes(key) && !_suppressFirebaseWrite) {
         syncToFirebase(key);
