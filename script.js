@@ -1423,7 +1423,8 @@ function getDesignStock(designIdOrName, size = null, color = null) {
         if (!p.deleted && p.items) {
             for (let j = 0; j < p.items.length; j++) {
                 const item = p.items[j];
-                const match = (designId && item.designId == designId) || (designName && item.name === designName);
+                const itemName = item.name || item.designName || '';
+                const match = (designId && item.designId == designId) || (designName && itemName === designName);
                 if (match && (!size || item.size === size) && (!color || item.color === color)) {
                     stockIn += (parseInt(item.qty, 10) || 0);
                 }
@@ -1436,7 +1437,8 @@ function getDesignStock(designIdOrName, size = null, color = null) {
         if (!sr.deleted && sr.items) {
             for (let j = 0; j < sr.items.length; j++) {
                 const item = sr.items[j];
-                const match = (designId && item.designId == designId) || (designName && item.designName === designName);
+                const itemName = item.designName || item.name || '';
+                const match = (designId && item.designId == designId) || (designName && itemName === designName);
                 if (match && (!size || item.size === size) && (!color || item.color === color)) {
                     stockIn += (parseInt(item.qty, 10) || 0);
                 }
@@ -1451,7 +1453,8 @@ function getDesignStock(designIdOrName, size = null, color = null) {
         if (!c.deleted && c.items) {
             for (let j = 0; j < c.items.length; j++) {
                 const item = c.items[j];
-                const match = (designId && item.designId == designId) || (designName && item.designName === designName);
+                const itemName = item.designName || item.name || '';
+                const match = (designId && item.designId == designId) || (designName && itemName === designName);
                 if (match && (!size || item.size === size) && (!color || item.color === color)) {
                     stockOut += (parseInt(item.qty, 10) || 0);
                 }
@@ -1471,7 +1474,7 @@ function getDesignSizeWiseStock(designIdOrName) {
 
     let designId = null;
     let designName = null;
-    const d = designs.find(x => x.id == designIdOrName || x.name === designIdOrName);
+    const d = designs.find(x => (x.id == designIdOrName || x.name === designIdOrName) && !x.deleted);
     if (d) {
         designId = d.id;
         designName = d.name;
@@ -2049,6 +2052,7 @@ function deleteChallan(id) {
 }
 
 function refreshStockViews() {
+    invalidateStockCache();
     renderChallanList();
     if (typeof renderPackList === 'function') renderPackList();
     if (typeof renderSRList === 'function') renderSRList();
@@ -4781,19 +4785,180 @@ function changeReturnTab(tab) {
 // ═════════════════════ LIVE STOCK SECTION ═════════════════════
 let isLiveStockSetWise = false;
 
+function toggleLiveStockMismatchPanel() {
+    const panel = document.getElementById('lsMismatchDetails');
+    if (panel) panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+}
+
+function computeLiveStockReconciliation(activeDesigns) {
+    const { packs, challans, returns } = getCachedStockData();
+    let totalPacked = 0, totalReturn = 0, totalChallan = 0;
+    let deletedPackQty = 0, deletedReturnQty = 0, deletedChallanQty = 0;
+
+    const unlinkedMap = new Map();
+    const crossMatchedItems = [];
+
+    const addUnlinked = (nameKey, field, qty) => {
+        const key = nameKey || '(Blank Design)';
+        if (!unlinkedMap.has(key)) unlinkedMap.set(key, { name: key, packed: 0, returned: 0, challan: 0 });
+        unlinkedMap.get(key)[field] += qty;
+    };
+
+    const findMatchedDesigns = (item, primaryField) => {
+        const itemName = primaryField === 'packed'
+            ? (item.name || item.designName || '')
+            : (item.designName || item.name || '');
+        const matches = [];
+        for (let k = 0; k < activeDesigns.length; k++) {
+            const d = activeDesigns[k];
+            if ((d.id && item.designId == d.id) || (d.name && itemName === d.name)) {
+                matches.push(d);
+            }
+        }
+        return { itemName, matches };
+    };
+
+    const inspectList = (records, field, signLabel, deletedCounterSetter) => {
+        for (let i = 0; i < records.length; i++) {
+            const rec = records[i];
+            if (!rec || !rec.items) continue;
+            if (rec.deleted) {
+                for (let j = 0; j < rec.items.length; j++) {
+                    deletedCounterSetter(parseInt(rec.items[j].qty, 10) || 0);
+                }
+                continue;
+            }
+            for (let j = 0; j < rec.items.length; j++) {
+                const item = rec.items[j];
+                const qty = parseInt(item.qty, 10) || 0;
+                if (field === 'packed') totalPacked += qty;
+                else if (field === 'returned') totalReturn += qty;
+                else totalChallan += qty;
+
+                const { itemName, matches } = findMatchedDesigns(item, field);
+                if (matches.length === 0) {
+                    addUnlinked(itemName, field, qty);
+                } else if (matches.length > 1) {
+                    crossMatchedItems.push({
+                        type: signLabel,
+                        itemName,
+                        designId: item.designId || '',
+                        qty,
+                        matchedDesigns: matches.map(m => `${m.name} (#${m.id})`)
+                    });
+                }
+            }
+        }
+    };
+
+    inspectList(packs, 'packed', 'Pack', q => { deletedPackQty += q; });
+    inspectList(returns, 'returned', 'Sales Return', q => { deletedReturnQty += q; });
+    inspectList(challans, 'challan', 'Challan', q => { deletedChallanQty += q; });
+
+    const unlinked = [...unlinkedMap.values()]
+        .map(u => ({ ...u, net: u.packed + u.returned - u.challan }))
+        .filter(u => u.packed !== 0 || u.returned !== 0 || u.challan !== 0);
+
+    return {
+        totalPacked,
+        totalReturn,
+        totalChallan,
+        netFormula: totalPacked + totalReturn - totalChallan,
+        deletedPackQty,
+        deletedReturnQty,
+        deletedChallanQty,
+        unlinked,
+        crossMatchedItems
+    };
+}
+
+function updateLiveStockReconciliationUI(overallStockTotal, isFiltered, activeDesigns, breakdown = { positiveTotal: 0, negativeTotal: 0 }) {
+    const packedEl = document.getElementById('lsTotalPacked');
+    const returnEl = document.getElementById('lsTotalReturn');
+    const challanEl = document.getElementById('lsTotalChallan');
+    const netEl = document.getElementById('lsNetFormula');
+    const posEl = document.getElementById('lsPositiveStock');
+    const negEl = document.getElementById('lsNegativeStock');
+    const badgeEl = document.getElementById('lsMatchStatusBadge');
+    const toggleBtn = document.getElementById('lsMismatchToggleBtn');
+    const detailsEl = document.getElementById('lsMismatchDetails');
+    if (!packedEl || !badgeEl) return;
+
+    const recon = computeLiveStockReconciliation(activeDesigns);
+    packedEl.textContent = recon.totalPacked;
+    returnEl.textContent = recon.totalReturn;
+    challanEl.textContent = recon.totalChallan;
+    netEl.textContent = recon.netFormula;
+    if (posEl) posEl.textContent = breakdown.positiveTotal || 0;
+    if (negEl) negEl.textContent = breakdown.negativeTotal || 0;
+
+    const diff = overallStockTotal - recon.netFormula;
+    const hasDeletedNote = (recon.deletedPackQty + recon.deletedReturnQty + recon.deletedChallanQty) > 0;
+
+    if (isFiltered) {
+        badgeEl.textContent = `Filtered View (${overallStockTotal})`;
+        badgeEl.style.background = '#e0f2fe';
+        badgeEl.style.color = '#0369a1';
+    } else if (diff === 0) {
+        badgeEl.textContent = `Matched ✓ (${overallStockTotal})`;
+        badgeEl.style.background = '#dcfce7';
+        badgeEl.style.color = '#166534';
+    } else {
+        badgeEl.textContent = `Mismatch: ${diff > 0 ? '+' : ''}${diff}`;
+        badgeEl.style.background = '#fee2e2';
+        badgeEl.style.color = '#991b1b';
+    }
+
+    const showDetailsBtn = (!isFiltered && diff !== 0) || recon.unlinked.length > 0 || recon.crossMatchedItems.length > 0 || hasDeletedNote;
+    if (toggleBtn) toggleBtn.style.display = showDetailsBtn ? 'inline-block' : 'none';
+
+    if (detailsEl) {
+        let html = '';
+        if (!isFiltered && diff !== 0) {
+            html += `<div style="font-weight:700;color:#991b1b;margin-bottom:6px;">Difference: Live Stock (${overallStockTotal}) vs Formula (${recon.netFormula}) = ${diff > 0 ? '+' : ''}${diff} pcs</div>`;
+        }
+        if (recon.unlinked.length > 0) {
+            const unlinkedNet = recon.unlinked.reduce((s, u) => s + u.net, 0);
+            html += `<div style="font-weight:600;color:#b45309;margin-bottom:4px;">Deleted / Missing Designs in Transactions (Net: ${unlinkedNet}):</div>`;
+            html += `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">`;
+            recon.unlinked.forEach(u => {
+                html += `<span style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;border-radius:6px;padding:3px 7px;font-size:11px;">${u.name}: Pack ${u.packed}, Ret ${u.returned}, DC ${u.challan} (Net ${u.net})</span>`;
+            });
+            html += `</div>`;
+        }
+        if (recon.crossMatchedItems.length > 0) {
+            html += `<div style="font-weight:600;color:#b91c1c;margin-bottom:4px;">Cross-Matched ID/Name Items (${recon.crossMatchedItems.length}):</div>`;
+            html += `<div style="font-size:11px;color:#7f1d1d;margin-bottom:8px;">`;
+            recon.crossMatchedItems.slice(0, 10).forEach(cm => {
+                html += `<div>• ${cm.type} "${cm.itemName}" (ID ${cm.designId || '-'}) Qty ${cm.qty} matched [${cm.matchedDesigns.join(', ')}]</div>`;
+            });
+            html += `</div>`;
+        }
+        if (hasDeletedNote) {
+            html += `<div style="font-size:11px;color:#475569;">Excluded soft-deleted records: Pack ${recon.deletedPackQty} pcs, Return ${recon.deletedReturnQty} pcs, Challan ${recon.deletedChallanQty} pcs.</div>`;
+        }
+        if (!html) {
+            html = `<div style="color:#166534;font-weight:600;">All active Packs, Sales Returns, and Challans match active Designs 100%.</div>`;
+        }
+        detailsEl.innerHTML = html;
+    }
+}
+
 function renderLiveStock(preserveScroll = true) {
+    invalidateStockCache();
     const listEl = document.getElementById('liveStockList');
     if (!listEl) return;
     const mainContent = document.getElementById('mainContent') || document.querySelector('.main-content');
     const savedScrollTop = (preserveScroll && mainContent) ? mainContent.scrollTop : 0;
 
-    let allDesigns = designs.filter(d => !d.deleted);
+    const uniqueActiveDesigns = getUniqueActiveDesignsList();
+    let allDesigns = uniqueActiveDesigns.slice();
     let overallStockTotal = 0;
 
     // Apply Filters
-    const query = (document.getElementById('liveStockSearchInput')?.value || '').toLowerCase();
+    const query = (document.getElementById('liveStockSearchInput')?.value || '').trim().toLowerCase();
     if (query) {
-        allDesigns = allDesigns.filter(d => d.name.toLowerCase().includes(query));
+        allDesigns = allDesigns.filter(d => String(d.name || '').toLowerCase().includes(query));
     }
 
     // Sort designs numerically (e.g., 199, 200, 201)
@@ -4805,13 +4970,18 @@ function renderLiveStock(preserveScroll = true) {
     if (allDesigns.length === 0) {
         listEl.innerHTML = '<div style="text-align:center;color:#888;margin-top:20px;">No designs found matching your criteria.</div>';
         document.getElementById('overallStockTotal').textContent = '0';
+        updateLiveStockReconciliationUI(0, Boolean(query || isLiveStockSetWise), uniqueActiveDesigns);
         return;
     }
 
     let html = '';
+    let positiveTotal = 0;
+    let negativeTotal = 0;
     allDesigns.forEach(d => {
-        const stock = getDesignStock(d.name);
+        const stock = getDesignStock(d.id);
         overallStockTotal += stock.available;
+        if (stock.available > 0) positiveTotal += stock.available;
+        else if (stock.available < 0) negativeTotal += stock.available;
 
         const imgSrc = d.imgSrc || '';
         const imgHTML = imgSrc ? `<img src="${imgSrc}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;" />` : '';
@@ -4841,6 +5011,7 @@ function renderLiveStock(preserveScroll = true) {
 
     listEl.innerHTML = html;
     document.getElementById('overallStockTotal').textContent = overallStockTotal;
+    updateLiveStockReconciliationUI(overallStockTotal, Boolean(query || isLiveStockSetWise), uniqueActiveDesigns, { positiveTotal, negativeTotal });
     if (preserveScroll && mainContent && savedScrollTop > 0) {
         mainContent.scrollTop = savedScrollTop;
     }
@@ -4882,53 +5053,55 @@ function openCalculator() {
 }
 
 function exportLiveStockExcel() {
-    let allDesigns = designs.filter(d => !d.deleted).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
+    invalidateStockCache();
+    let allDesigns = getUniqueActiveDesignsList().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
     const startDate = document.getElementById('liveStockExportStart').value;
     const endDate = document.getElementById('liveStockExportEnd').value;
 
     let csvContent = "Design Name,Rate,Opening Stock,In (Packed),Out (Sold),Returned,Current Stock,Current Value\n";
 
     allDesigns.forEach(d => {
-        // If dates are provided, we calculate movement
-        let stock = { available: 0, packed: 0, sold: 0, returned: 0, opening: 0 };
+        if (isLiveStockSetWise && !d.setWise) return;
 
         if (startDate && endDate) {
             const start = parseFilterDate(startDate);
             const end = parseFilterDate(endDate, true);
 
-            // This is a simplified movement calculation
-            const allPacks = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
-            const allChallans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
-            const allReturns = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]');
+            const allPacks = JSON.parse(localStorage.getItem('vastra_packs') || '[]').filter(p => !p.deleted);
+            const allChallans = JSON.parse(localStorage.getItem('vastra_challans') || '[]').filter(c => !c.deleted);
+            const allReturns = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]').filter(sr => !sr.deleted);
 
             // Current Stock (Today)
-            const currentStock = getDesignStock(d.name).available;
+            const currentStock = getDesignStock(d.id).available;
 
             // Transactions In Range
             let rangePacked = 0;
             allPacks.forEach(p => {
                 const dt = parseDateDDMMYYYY(p.dateTime || p.createdAt);
                 if (dt >= start && dt <= end) {
-                    (p.items || []).forEach(itm => { if (itm.designName === d.name || itm.name === d.name) rangePacked += (parseFloat(itm.qty) || 0); });
+                    (p.items || []).forEach(itm => {
+                        if ((d.id && itm.designId == d.id) || itm.designName === d.name || itm.name === d.name) rangePacked += (parseInt(itm.qty, 10) || 0);
+                    });
                 }
             });
             let rangeSold = 0;
             allChallans.forEach(c => {
                 const dt = parseDateDDMMYYYY(c.date || c.createdAt);
                 if (dt >= start && dt <= end) {
-                    (c.items || []).forEach(itm => { if (itm.designName === d.name) rangeSold += (parseFloat(itm.qty) || 0); });
+                    (c.items || []).forEach(itm => {
+                        if ((d.id && itm.designId == d.id) || itm.designName === d.name || itm.name === d.name) rangeSold += (parseInt(itm.qty, 10) || 0);
+                    });
                 }
             });
             let rangeReturned = 0;
             allReturns.forEach(sr => {
                 const dt = parseDateDDMMYYYY(sr.returnDate || sr.createdAt);
                 if (dt >= start && dt <= end) {
-                    (sr.items || []).forEach(itm => { if (itm.designName === d.name) rangeReturned += (parseFloat(itm.qty) || 0); });
+                    (sr.items || []).forEach(itm => {
+                        if ((d.id && itm.designId == d.id) || itm.designName === d.name || itm.name === d.name) rangeReturned += (parseInt(itm.qty, 10) || 0);
+                    });
                 }
             });
-
-            // If no activity and no stock, maybe skip? But let's show all for now.
-            if (isLiveStockSetWise && !d.setWise) return;
 
             const name = d.name.replace(/"/g, '""');
             const price = (d.price || '0').toString().replace(/"/g, '""');
@@ -4936,8 +5109,7 @@ function exportLiveStockExcel() {
             csvContent += `"${name}", "${price}", "-", "${rangePacked}", "${rangeSold}", "${rangeReturned}", "${currentStock}", "${currentValue}"\n`;
         } else {
             // No date range, just show current totals
-            if (isLiveStockSetWise && !d.setWise) return;
-            const s = getDesignStock(d.name);
+            const s = getDesignStock(d.id);
             const name = d.name.replace(/"/g, '""');
             const price = (d.price || '0').toString().replace(/"/g, '""');
             const currentValue = (parseFloat(s.available) * parseFloat(d.price || 0)).toFixed(2);
@@ -5002,7 +5174,7 @@ function parseFilterDate(str, isEnd = false) {
 }
 
 function exportChallansExcel() {
-    let list = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
+    let list = JSON.parse(localStorage.getItem('vastra_challans') || '[]').filter(c => !c.deleted);
     const startDate = document.getElementById('challanExportStart').value;
     const endDate = document.getElementById('challanExportEnd').value;
 
@@ -5057,7 +5229,7 @@ function exportChallansExcel() {
 }
 
 function exportPackDesignsExcel() {
-    let list = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
+    let list = JSON.parse(localStorage.getItem('vastra_packs') || '[]').filter(p => !p.deleted);
     const startDate = document.getElementById('packExportStart').value;
     const endDate = document.getElementById('packExportEnd').value;
 
@@ -5106,7 +5278,7 @@ function exportPackDesignsExcel() {
 }
 
 function exportSalesReturnsExcel() {
-    let list = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]');
+    let list = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]').filter(sr => !sr.deleted);
     const startDate = document.getElementById('srExportStart').value;
     const endDate = document.getElementById('srExportEnd').value;
 
@@ -6195,16 +6367,17 @@ function exportDesignLedgerExcel() {
     const startStr = document.getElementById('lsDetailExportStart').value;
     const endStr = document.getElementById('lsDetailExportEnd').value;
 
-    // Get all events for the current design
-    const packs = JSON.parse(localStorage.getItem('vastra_packs') || '[]');
-    const challans = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
-    const returns = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]');
+    // Get all active events for the current design
+    const packs = JSON.parse(localStorage.getItem('vastra_packs') || '[]').filter(p => !p.deleted);
+    const challans = JSON.parse(localStorage.getItem('vastra_challans') || '[]').filter(c => !c.deleted);
+    const returns = JSON.parse(localStorage.getItem('vastra_salesReturns') || '[]').filter(r => !r.deleted);
+    const activeD = designs.find(d => d.name === currentLSDesign && !d.deleted);
 
     let events = [];
     packs.forEach(p => {
         const d = parseDateDDMMYYYY(p.dateTime || p.createdAt);
         (p.items || []).forEach(itm => {
-            if (itm.name === currentLSDesign || itm.designName === currentLSDesign) {
+            if ((activeD && itm.designId == activeD.id) || itm.name === currentLSDesign || itm.designName === currentLSDesign) {
                 events.push({ date: d, type: 'PACKED', title: p.customerName || 'Self', qty: itm.qty, sign: '+', size: itm.size || '-', rate: itm.rate || 0, createdBy: p.createdBy || 'Admin' });
             }
         });
@@ -6212,7 +6385,7 @@ function exportDesignLedgerExcel() {
     challans.forEach(c => {
         const d = parseDateDDMMYYYY(c.date || c.createdAt);
         (c.items || []).forEach(itm => {
-            if (itm.designName === currentLSDesign) {
+            if ((activeD && itm.designId == activeD.id) || itm.designName === currentLSDesign || itm.name === currentLSDesign) {
                 events.push({ date: d, type: 'SOLD', title: c.customerName || '-', qty: itm.qty, sign: '-', size: itm.size || '-', rate: itm.rate || 0, createdBy: c.createdBy || 'Admin' });
             }
         });
@@ -6220,7 +6393,7 @@ function exportDesignLedgerExcel() {
     returns.forEach(r => {
         const d = parseDateDDMMYYYY(r.returnDate || r.createdAt);
         (r.items || []).forEach(itm => {
-            if (itm.designName === currentLSDesign) {
+            if ((activeD && itm.designId == activeD.id) || itm.designName === currentLSDesign || itm.name === currentLSDesign) {
                 events.push({ date: d, type: 'RETURNED', title: r.customerName || '-', qty: itm.qty, sign: '+', size: itm.size || '-', rate: itm.rate || 0, createdBy: r.createdBy || 'Admin' });
             }
         });
