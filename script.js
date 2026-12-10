@@ -563,6 +563,10 @@ function showSection(sectionId, sidebarEl) {
         if (el) el.style.display = (id === sectionId) ? 'block' : 'none';
 
         if (id === sectionId) {
+            if (id === 'designsSection') { renderDesignsTable(true); }
+            if (id === 'challansSection' && typeof renderChallanList === 'function') { renderChallanList(); }
+            if (id === 'packSection' && typeof renderPackList === 'function') { renderPackList(); }
+            if (id === 'salesReturnSection' && typeof renderSRList === 'function') { renderSRList(); }
             if (id === 'liveStockSection') { invalidateStockCache(); renderLiveStock(); }
             if (id === 'lowStockSection') { invalidateStockCache(); renderLowStockAlert(); }
             if (id === 'minLowStockSection') { invalidateStockCache(); renderMinLowStock(); }
@@ -955,6 +959,7 @@ async function saveDesign() {
         }
 
         // Storage phase
+        let savedToDb = false;
         try {
             // Optimization: Save only the specific item instead of the whole list
             const currentItem = editingDesignId !== null
@@ -963,8 +968,10 @@ async function saveDesign() {
 
             if (typeof VastraDB.saveItem === 'function') {
                 await VastraDB.saveItem(currentItem);
+                savedToDb = true;
             } else {
                 await VastraDB.saveAll(designs);
+                savedToDb = true;
             }
         } catch (dbErr) {
             console.error("IndexedDB Save Failed:", dbErr);
@@ -972,7 +979,12 @@ async function saveDesign() {
         }
 
         try {
-            localStorage.setItem('vastra_designs', JSON.stringify(designs));
+            // Avoid blowing 5MB localStorage quota with design images when IndexedDB succeeded
+            if (!savedToDb) {
+                localStorage.setItem('vastra_designs', JSON.stringify(designs));
+            } else {
+                localStorage.removeItem('vastra_designs');
+            }
             localStorage.setItem('vastra_designs_updatedAt', Date.now()); // Mark designs as updated
         } catch (storageErr) {
             console.warn("LocalStorage quota exceeded, but data is in memory/IndexedDB", storageErr);
@@ -1338,7 +1350,7 @@ function renderDesignsTable(preserveScroll = true) {
     }
 }
 
-function deleteDesign(id) {
+async function deleteDesign(id) {
     if (!confirm('Delete this design?')) return;
 
     // Soft delete: mark as deleted instead of removing from array
@@ -1354,12 +1366,19 @@ function deleteDesign(id) {
     }
 
     try {
+        let savedToDb = false;
         if (d && typeof VastraDB.saveItem === 'function') {
-            VastraDB.saveItem(d);
+            await VastraDB.saveItem(d);
+            savedToDb = true;
         } else {
-            VastraDB.saveAll(designs);
+            await VastraDB.saveAll(designs);
+            savedToDb = true;
         }
-        localStorage.setItem('vastra_designs', JSON.stringify(designs));
+        if (!savedToDb) {
+            localStorage.setItem('vastra_designs', JSON.stringify(designs));
+        } else {
+            localStorage.removeItem('vastra_designs');
+        }
         localStorage.setItem('vastra_designs_updatedAt', Date.now()); // Mark designs as updated
     } catch (e) {
         console.warn("Delete sync warning:", e);
@@ -1575,9 +1594,12 @@ function showErrorToast(msg) {
             designs = dedup.list;
             await VastraDB.saveAll(designs);
             try {
-                localStorage.setItem('vastra_designs', JSON.stringify(designs));
+                localStorage.removeItem('vastra_designs');
                 localStorage.setItem('vastra_designs_updatedAt', Date.now());
             } catch (_) { }
+        } else if (designs.length > 0 && localStorage.getItem('vastra_designs')) {
+            // Free localStorage quota once designs are safely stored in IndexedDB
+            try { localStorage.removeItem('vastra_designs'); } catch (_) { }
         }
     } catch (e) {
         console.warn("DB Load error, using localStorage fallback", e);
