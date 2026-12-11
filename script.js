@@ -233,7 +233,7 @@ function renderPaginatedCardList(listEl, items, buildHtmlFn, stateKey, initialBa
     let html = firstSlice.map(buildHtmlFn).join('');
     if (items.length > firstSlice.length) {
         const remaining = items.length - firstSlice.length;
-        html += `<div id="loadMoreWrap_${stateKey}" style="text-align:center;padding:12px 0 24px;">
+        html += `<div id="loadMoreWrap_${stateKey}" style="grid-column:1 / -1;text-align:center;padding:12px 0 24px;">
             <button type="button" onclick="loadMorePaginatedCards('${stateKey}')"
                 style="background:#fff;border:1px solid #cbd5e1;color:#1e293b;border-radius:8px;padding:10px 20px;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.06);">
                 Show More (${Math.min(loadMoreStep, remaining)} of ${remaining} remaining)
@@ -254,7 +254,7 @@ function loadMorePaginatedCards(stateKey) {
     let html = nextSlice.map(st.buildHtmlFn).join('');
     if (st.items.length > st.rendered) {
         const remaining = st.items.length - st.rendered;
-        html += `<div id="loadMoreWrap_${stateKey}" style="text-align:center;padding:12px 0 24px;">
+        html += `<div id="loadMoreWrap_${stateKey}" style="grid-column:1 / -1;text-align:center;padding:12px 0 24px;">
             <button type="button" onclick="loadMorePaginatedCards('${stateKey}')"
                 style="background:#fff;border:1px solid #cbd5e1;color:#1e293b;border-radius:8px;padding:10px 20px;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.06);">
                 Show More (${Math.min(st.loadMoreStep, remaining)} of ${remaining} remaining)
@@ -1489,35 +1489,55 @@ function renderDesignsTable(preserveScroll = true) {
         return card;
     }
 
-    // Render using DocumentFragment to eliminate layout reflows
+    // Render using DocumentFragment to eliminate layout reflows (paginated to keep memory low)
+    const targetInitialCount = (preserveScroll && savedScrollTop > 400)
+        ? Math.min(filteredDesigns.length, 120)
+        : 48;
+    window._designsGridState = { items: filteredDesigns, rendered: 0, createCard: createDesignCard };
+
     const fragment = document.createDocumentFragment();
-    const initialBatch = filteredDesigns.slice(0, 48);
+    const initialBatch = filteredDesigns.slice(0, targetInitialCount);
     initialBatch.forEach(d => {
         fragment.appendChild(createDesignCard(d));
     });
+    window._designsGridState.rendered = initialBatch.length;
     grid.appendChild(fragment);
 
-    // Restore scroll position immediately after initial batch
+    if (filteredDesigns.length > initialBatch.length) {
+        const remaining = filteredDesigns.length - initialBatch.length;
+        const wrap = document.createElement('div');
+        wrap.id = 'loadMoreDesignsWrap';
+        wrap.style.cssText = 'grid-column:1 / -1;text-align:center;padding:16px 0 24px;';
+        wrap.innerHTML = `<button type="button" onclick="loadMoreDesignCards()" style="background:#fff;border:1px solid #cbd5e1;color:#1e293b;border-radius:8px;padding:10px 22px;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.06);">Show More Designs (${Math.min(48, remaining)} of ${remaining} remaining)</button>`;
+        grid.appendChild(wrap);
+    }
+
+    grid.style.minHeight = '';
     if (preserveScroll && mainContent && savedScrollTop > 0) {
         mainContent.scrollTop = savedScrollTop;
     }
+}
 
-    // Render remaining cards asynchronously in next animation frame to prevent freeze
-    if (filteredDesigns.length > 48) {
-        _designsRenderRafId = requestAnimationFrame(() => {
-            _designsRenderRafId = null;
-            const restFragment = document.createDocumentFragment();
-            for (let i = 48; i < filteredDesigns.length; i++) {
-                restFragment.appendChild(createDesignCard(filteredDesigns[i]));
-            }
-            grid.appendChild(restFragment);
-            grid.style.minHeight = '';
-            if (preserveScroll && mainContent && savedScrollTop > 0) {
-                mainContent.scrollTop = savedScrollTop;
-            }
-        });
-    } else {
-        grid.style.minHeight = '';
+function loadMoreDesignCards() {
+    const st = window._designsGridState;
+    const grid = document.getElementById('designsGrid');
+    if (!st || !grid) return;
+    const oldWrap = document.getElementById('loadMoreDesignsWrap');
+    if (oldWrap) oldWrap.remove();
+
+    const nextBatch = st.items.slice(st.rendered, st.rendered + 48);
+    st.rendered += nextBatch.length;
+    const frag = document.createDocumentFragment();
+    nextBatch.forEach(d => frag.appendChild(st.createCard(d)));
+    grid.appendChild(frag);
+
+    if (st.items.length > st.rendered) {
+        const remaining = st.items.length - st.rendered;
+        const wrap = document.createElement('div');
+        wrap.id = 'loadMoreDesignsWrap';
+        wrap.style.cssText = 'grid-column:1 / -1;text-align:center;padding:16px 0 24px;';
+        wrap.innerHTML = `<button type="button" onclick="loadMoreDesignCards()" style="background:#fff;border:1px solid #cbd5e1;color:#1e293b;border-radius:8px;padding:10px 22px;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,0.06);">Show More Designs (${Math.min(48, remaining)} of ${remaining} remaining)</button>`;
+        grid.appendChild(wrap);
     }
 }
 
@@ -1935,16 +1955,26 @@ function handleDesignSelect(id) {
 function renderDesignPickerGrid(list) {
     const grid = document.getElementById('designPickerGrid');
     const empty = document.getElementById('designPickerEmpty');
-    if (!list.length) {
+    const seen = new Set();
+    const activeList = (list || []).filter(d => {
+        if (!d || d.deleted) return false;
+        const k = String(d.name || '').trim().toLowerCase();
+        if (k) {
+            if (seen.has(k)) return false;
+            seen.add(k);
+        }
+        return true;
+    });
+    if (!activeList.length) {
         grid.innerHTML = ''; empty.style.display = 'block'; return;
     }
     empty.style.display = 'none';
     // Sort list numerically (e.g., 199, 200, 201)
-    const sortedList = [...list].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
-    grid.innerHTML = sortedList.map(d => `
+    const sortedList = activeList.slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
+    renderPaginatedCardList(grid, sortedList, d => `
         <div onclick="handleDesignSelect(${d.id})" style="background:#fff;border:1px solid #ddd;border-radius:2px;overflow:hidden;margin-bottom:8px;box-shadow:0 1px 2px rgba(0,0,0,0.05);cursor:pointer;display:flex;flex-direction:column;">
             <div style="width:100%;height:130px;background:#eee;border-bottom:1px solid #ddd;display:flex;align-items:center;justify-content:center">
-                ${d.imgSrc ? `<img src="${d.imgSrc}" alt="" style="width:100%;height:100%;object-fit:cover"/>` : '<i class="fa fa-tshirt" style="color:#aaa;font-size:24px"></i>'}
+                ${d.imgSrc ? `<img src="${d.imgSrc}" alt="" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover"/>` : '<i class="fa fa-tshirt" style="color:#aaa;font-size:24px"></i>'}
             </div>
             <div style="padding:10px 12px;position:relative;">
                 <div style="font-size:11px;color:#888;margin-bottom:2px">HSN: ${d.hsn || '-'}</div>
@@ -1953,7 +1983,7 @@ function renderDesignPickerGrid(list) {
                 <div style="font-size:14px;color:#111;font-weight:600;">${d.name || 'Unnamed'}</div>
                 <i class="fa fa-eye" style="position:absolute;bottom:12px;right:14px;color:#555;font-size:16px;"></i>
             </div>
-        </div>`).join('');
+        </div>`, 'designPicker', 40, 48);
 }
 
 function filterDesignPicker(q) {
@@ -1967,24 +1997,28 @@ function closeDesignPicker() {
 
 function getLastDesignRate(designId, customerId = null) {
     try {
-        // 1. Check in Invoices (stored in vastra_invoices)
-        const invoices = JSON.parse(localStorage.getItem('vastra_invoices') || '[]');
-        // Latest first
-        const sortedInvoices = invoices.slice().sort((a, b) => (b.updatedAt || b.id) - (a.updatedAt || a.id));
-
-        for (const inv of sortedInvoices) {
+        const mem = (typeof window !== 'undefined' && window._vastraMemStore) ? window._vastraMemStore : null;
+        // 1. Check in Invoices
+        const invoicesList = (mem && Array.isArray(mem.vastra_invoices))
+            ? mem.vastra_invoices
+            : ((typeof invoices !== 'undefined' && Array.isArray(invoices))
+                ? invoices
+                : JSON.parse(localStorage.getItem('vastra_invoices') || '[]'));
+        for (let i = invoicesList.length - 1; i >= 0; i--) {
+            const inv = invoicesList[i];
+            if (!inv || inv.deleted) continue;
             if (customerId && inv.customerId != customerId) continue;
-            const item = inv.items?.find(i => i.designId == designId);
+            const item = inv.items?.find(it => it.designId == designId);
             if (item && item.rate) return item.rate;
         }
 
-        // 2. Check in Challans (stored in vastra_challans)
-        const challansList = JSON.parse(localStorage.getItem('vastra_challans') || '[]');
-        const sortedChallans = challansList.slice().sort((a, b) => (b.updatedAt || b.id) - (a.updatedAt || a.id));
-
-        for (const c of sortedChallans) {
+        // 2. Check in Challans (already cached in memory, latest at end)
+        const { challans: challansList } = getCachedStockData();
+        for (let i = challansList.length - 1; i >= 0; i--) {
+            const c = challansList[i];
+            if (!c || c.deleted) continue;
             if (customerId && c.customerId != customerId) continue;
-            const item = c.items?.find(i => i.designId == designId);
+            const item = c.items?.find(it => it.designId == designId);
             if (item && item.rate) return item.rate;
         }
     } catch (e) {
@@ -5248,20 +5282,24 @@ function renderLiveStock(preserveScroll = true) {
         return;
     }
 
-    let html = '';
     let positiveTotal = 0;
     let negativeTotal = 0;
+    const stockById = new Map();
     allDesigns.forEach(d => {
         const stock = getDesignStock(d.id);
+        stockById.set(d.id, stock);
         overallStockTotal += stock.available;
         if (stock.available > 0) positiveTotal += stock.available;
         else if (stock.available < 0) negativeTotal += stock.available;
+    });
 
+    renderPaginatedCardList(listEl, allDesigns, d => {
+        const stock = stockById.get(d.id) || { available: 0 };
         const imgSrc = d.imgSrc || '';
         const imgHTML = imgSrc ? `<img src="${imgSrc}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;" />` : '';
 
-        html += `
-        <div onclick="openLiveStockDetail('${d.name.replace(/'/g, "\\'")}')" style="cursor: pointer; background: #fff; border: 1px solid #eab676; border-radius: 4px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); overflow: hidden;">
+        return `
+        <div onclick="openLiveStockDetail('${d.name.replace(/'/g, "\\'")}')" style="cursor: pointer; background: #fff; border: 1px solid #eab676; border-radius: 4px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); overflow: hidden; content-visibility: auto; contain-intrinsic-size: 165px;">
             <!-- Top Orange Bar -->
             <div style="background:#fff3e0;display:flex;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #eab676;align-items:center;">
                 <div style="color:#e65100;font-weight:bold;font-size:16px;">${d.name}</div>
@@ -5281,9 +5319,7 @@ function renderLiveStock(preserveScroll = true) {
                 </div>
             </div>
         </div>`;
-    });
-
-    listEl.innerHTML = html;
+    }, 'liveStock', 50, 60);
     document.getElementById('overallStockTotal').textContent = overallStockTotal;
     updateLiveStockReconciliationUI(overallStockTotal, Boolean(query || isLiveStockSetWise), uniqueActiveDesigns, { positiveTotal, negativeTotal });
     if (preserveScroll && mainContent && savedScrollTop > 0) {
