@@ -2508,6 +2508,8 @@ body {
     cursor: pointer;
     transition: box-shadow var(--transition), transform var(--transition);
     border-left: 4px solid var(--blue);
+    content-visibility: auto;
+    contain-intrinsic-size: 90px;
 }
 
 .challan-card:hover {
