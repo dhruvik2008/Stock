@@ -96,9 +96,36 @@ let _pendingDesignSync = false;
 let _pendingDesignItems = new Map();
 let _listenersStarted = false;
 let _pollerStarted = false;
-let _lastLocalJSON = {}; // Cache to avoid redundant stringify/parse
-let _lastCloudJSON = {}; // Cache raw cloud data to prevent redundant merging & re-renders
-let _lastPushedCloudJSON = {}; // Cache last cloud payload pushed by this client
+let _lastLocalSig = {}; // Lightweight fingerprints instead of 30+ MB JSON strings
+let _lastCloudSig = {};
+let _lastPushedCloudSig = {};
+
+function computeSyncSignature(data, key = '') {
+    if (!data) return 'null';
+    if (isCollectionSyncKey(key) || Array.isArray(data)) {
+        const arr = normalizeCollection(data);
+        let idMix = 0, updSum = 0, itemCount = 0, delCount = 0;
+        let firstId = '', lastId = '';
+        for (let i = 0; i < arr.length; i++) {
+            const it = arr[i];
+            if (!it) continue;
+            const idNum = Number(it.id) || 0;
+            idMix = (idMix + ((idNum ^ (i + 1)) % 1000000007)) % 1000000007;
+            updSum += (Number(it.updatedAt) || 0);
+            if (Array.isArray(it.items)) itemCount += it.items.length;
+            if (it.deleted) delCount++;
+            if (i === 0) firstId = String(it.id || '');
+            if (i === arr.length - 1) lastId = String(it.id || '');
+        }
+        return `arr:${arr.length}:${idMix}:${updSum}:${itemCount}:${delCount}:${firstId}:${lastId}`;
+    }
+    if (typeof data === 'object') {
+        const upd = data.updatedAt || 0;
+        const keys = Object.keys(data);
+        return `obj:${keys.length}:${upd}:${JSON.stringify(data).length}`;
+    }
+    return String(data);
+}
 
 // ── Check if two design arrays have identical data ──
 function areDesignListsEqual(listA, listB) {
@@ -251,7 +278,7 @@ async function pullAndMerge(key) {
 
         const mergedJSON = JSON.stringify(merged);
         const localJSON = JSON.stringify(localData);
-        _lastLocalJSON[key] = mergedJSON;
+        _lastLocalSig[key] = computeSyncSignature(merged, key);
 
         if (mergedJSON !== localJSON) {
             _suppressFirebaseWrite = true;
@@ -279,7 +306,7 @@ async function pullAndMergeDesigns() {
         if (!Array.isArray(fbData) && typeof fbData === 'object') fbData = Object.values(fbData);
 
         const fbDataStr = JSON.stringify(fbData);
-        _lastCloudJSON['vastra_designs'] = fbDataStr;
+        _lastCloudSig['vastra_designs'] = computeSyncSignature(fbData, 'vastra_designs');
 
         const localDesigns = await VastraDB.getAll();
         const merged = smartMerge(localDesigns, fbData);
@@ -350,7 +377,7 @@ function startFirebaseListeners() {
                 const defaultVal = OBJECT_SYNC_KEYS.has(key) ? '{}' : '[]';
                 const memVal = window._vastraMemStore && window._vastraMemStore[key];
                 const localData = memVal !== undefined ? memVal : safeParseJSON(localStorage.getItem(key) || defaultVal, OBJECT_SYNC_KEYS.has(key) ? {} : []);
-                const localDataStr = JSON.stringify(localData);
+                const localSig = computeSyncSignature(localData, key);
 
                 if (!rawVal) {
                     const hasLocal = isCollectionSyncKey(key) ? (Array.isArray(localData) && localData.length > 0) : (localData && Object.keys(localData).length > 0);
@@ -359,31 +386,32 @@ function startFirebaseListeners() {
                 }
 
                 const fbData = isCollectionSyncKey(key) ? normalizeCollection(rawVal) : rawVal;
-                const fbDataStr = JSON.stringify(fbData);
+                const fbSig = computeSyncSignature(fbData, key);
 
-                // Optimization: If the string matches our last known cloud state, skip merge check
-                if (fbDataStr === _lastCloudJSON[key]) return;
-                _lastCloudJSON[key] = fbDataStr;
+                // Skip merge check using lightweight signature (avoids 30MB JSON stringification)
+                if (fbSig === _lastCloudSig[key]) return;
+                _lastCloudSig[key] = fbSig;
 
                 const merged = smartMerge(localData, fbData, key);
-                const mergedStr = JSON.stringify(merged);
+                const mergedSig = computeSyncSignature(merged, key);
 
-                if (mergedStr !== localDataStr) {
+                if (mergedSig !== localSig) {
+                    const mergedStr = JSON.stringify(merged);
                     safeWriteLocalStorage(key, mergedStr);
                     safeWriteMemoryGlobal(key, merged);
-                    _lastLocalJSON[key] = mergedStr;
+                    _lastLocalSig[key] = mergedSig;
                     console.log(`✨ Synced ${key} from Cloud`);
                     if (typeof refreshUIForKey === 'function') refreshUIForKey(key);
                 } else {
                     safeWriteMemoryGlobal(key, merged);
-                    _lastLocalJSON[key] = mergedStr;
+                    _lastLocalSig[key] = mergedSig;
                 }
 
                 // Only push back if local actually had newer/missing data that cloud doesn't have
                 if (hasUnsyncedLocalData(merged, fbData, key)) {
                     syncToFirebase(key);
                 } else {
-                    _lastPushedCloudJSON[key] = fbDataStr;
+                    _lastPushedCloudSig[key] = fbSig;
                 }
             } catch (e) {
                 console.error(`Listener ${key} error:`, e);
@@ -396,9 +424,9 @@ function startFirebaseListeners() {
         const fbData = normalizeDesignsArray(snapshot.val());
 
         try {
-            const fbDataStr = JSON.stringify(fbData);
-            if (fbDataStr === _lastCloudJSON['vastra_designs']) return;
-            _lastCloudJSON['vastra_designs'] = fbDataStr;
+            const fbSig = computeSyncSignature(fbData, 'vastra_designs');
+            if (fbSig === _lastCloudSig['vastra_designs']) return;
+            _lastCloudSig['vastra_designs'] = fbSig;
 
             const localDesigns = await VastraDB.getAll();
             const merged = smartMerge(localDesigns, fbData, 'vastra_designs');
@@ -444,8 +472,9 @@ function syncToFirebase(key) {
         const localData = memVal !== undefined
             ? memVal
             : safeParseJSON(fallbackRaw, OBJECT_SYNC_KEYS.has(key) ? {} : []);
-        const localDataRaw = memVal !== undefined ? JSON.stringify(memVal) : fallbackRaw;
-        if (!localDataRaw || localDataRaw === _lastPushedCloudJSON[key]) return;
+        if (!localData || (memVal === undefined && !fallbackRaw)) return;
+        const localSig = computeSyncSignature(localData, key);
+        if (localSig === _lastPushedCloudSig[key]) return;
 
         updateSyncStatus('syncing');
 
@@ -459,7 +488,7 @@ function syncToFirebase(key) {
                 _syncRetryCounters[key] = attempt;
                 if (attempt <= 3) {
                     setTimeout(() => {
-                        delete _lastPushedCloudJSON[key];
+                        delete _lastPushedCloudSig[key];
                         syncToFirebase(key);
                     }, attempt * 1500);
                 } else {
@@ -469,13 +498,14 @@ function syncToFirebase(key) {
                 _syncRetryCounters[key] = 0;
                 const rawFinal = snapshot.val();
                 const finalData = isCollectionSyncKey(key) ? normalizeCollection(rawFinal) : rawFinal;
-                const finalJSON = JSON.stringify(finalData);
-                _lastLocalJSON[key] = finalJSON;
-                _lastCloudJSON[key] = finalJSON;
-                _lastPushedCloudJSON[key] = finalJSON;
+                const finalSig = computeSyncSignature(finalData, key);
+                _lastLocalSig[key] = finalSig;
+                _lastCloudSig[key] = finalSig;
+                _lastPushedCloudSig[key] = finalSig;
 
                 // If cloud had newer/different items that were merged, update local storage
-                if (finalJSON !== localDataRaw) {
+                if (finalSig !== localSig) {
+                    const finalJSON = JSON.stringify(finalData);
                     safeWriteLocalStorage(key, finalJSON);
                     safeWriteMemoryGlobal(key, finalData);
                     console.log(`✅ ${key} synced & merged with cloud updates`);
@@ -498,7 +528,7 @@ function pushSingleDesignToFirebase(item) {
     updateSyncStatus('syncing');
     fbDB.ref(`vastra_shared_data/vastra_designs/${item.id}`).set(item)
         .then(() => {
-            delete _lastCloudJSON['vastra_designs'];
+            delete _lastCloudSig['vastra_designs'];
             updateSyncStatus(fbConnected ? 'online' : 'offline');
         })
         .catch(e => {
@@ -519,9 +549,9 @@ window.syncDesignsToFirebaseManual = async function () {
     _syncDebounceTimers['vastra_designs'] = setTimeout(async () => {
         try {
             const localDesigns = await VastraDB.getAll();
-            const localDataStr = JSON.stringify(localDesigns);
+            const localSig = computeSyncSignature(localDesigns, 'vastra_designs');
 
-            if (localDataStr === _lastLocalJSON['vastra_designs']) return;
+            if (localSig === _lastLocalSig['vastra_designs']) return;
 
             updateSyncStatus('syncing');
 
@@ -539,11 +569,11 @@ window.syncDesignsToFirebaseManual = async function () {
                     let fbData = finalData;
                     if (!Array.isArray(fbData) && typeof fbData === 'object') fbData = Object.values(fbData);
 
-                    const finalJSON = JSON.stringify(fbData);
-                    _lastLocalJSON['vastra_designs'] = finalJSON;
-                    _lastCloudJSON['vastra_designs'] = finalJSON;
+                    const finalSig = computeSyncSignature(fbData, 'vastra_designs');
+                    _lastLocalSig['vastra_designs'] = finalSig;
+                    _lastCloudSig['vastra_designs'] = finalSig;
 
-                    if (finalJSON !== localDataStr) {
+                    if (finalSig !== localSig) {
                         _suppressFirebaseWrite = true;
                         try {
                             await VastraDB.saveAll(fbData);
@@ -564,7 +594,7 @@ window.syncDesignsToFirebaseManual = async function () {
     }, 150); // Super fast: 150ms debounce
 }
 
-// ── Background Deep Sync (Every 5m as safety net) ──────────
+// ── Background Deep Sync (Lightweight: skips bulk vastra_designs image re-download) ──────────
 function startDeepSyncPoller() {
     if (_pollerStarted) return;
     _pollerStarted = true;
@@ -577,72 +607,40 @@ function startDeepSyncPoller() {
         if (!fbReady || !fbConnected || _suppressFirebaseWrite) return;
 
         flushPendingSyncs();
-        console.log('🔄 Deep Sync: Batch verification...');
+        console.log('🔄 Deep Sync: Lightweight verification...');
         updateSyncStatus('syncing');
 
         try {
-            const snapshot = await fbDB.ref('vastra_shared_data').once('value');
-            const cloudBatch = snapshot.val();
-            if (!cloudBatch) return;
+            // Check lightweight SYNC_KEYS individually to avoid pulling 40+ MB of vastra_designs images repeatedly
+            for (const key of SYNC_KEYS) {
+                const snap = await fbDB.ref(`vastra_shared_data/${key}`).once('value');
+                const rawCloud = snap.val();
+                if (!rawCloud) continue;
+                const cloudData = isCollectionSyncKey(key) ? normalizeCollection(rawCloud) : rawCloud;
+                const cloudSig = computeSyncSignature(cloudData, key);
+                if (cloudSig === _lastCloudSig[key]) continue;
+                _lastCloudSig[key] = cloudSig;
 
-            // Handle standard keys
-            SYNC_KEYS.forEach(key => {
-                const rawCloud = cloudBatch[key];
-                if (rawCloud) {
-                    const cloudData = isCollectionSyncKey(key) ? normalizeCollection(rawCloud) : rawCloud;
-                    const cloudJSON = JSON.stringify(cloudData);
-                    if (cloudJSON === _lastCloudJSON[key]) return;
-                    _lastCloudJSON[key] = cloudJSON;
+                const defaultVal = OBJECT_SYNC_KEYS.has(key) ? {} : [];
+                const memVal = window._vastraMemStore && window._vastraMemStore[key];
+                const localData = memVal !== undefined ? memVal : safeParseJSON(localStorage.getItem(key), defaultVal);
+                const localSig = computeSyncSignature(localData, key);
+                const merged = smartMerge(localData, cloudData, key);
+                const mergedSig = computeSyncSignature(merged, key);
 
-                    const defaultVal = OBJECT_SYNC_KEYS.has(key) ? {} : [];
-                    const localData = safeParseJSON(localStorage.getItem(key), defaultVal);
-                    const merged = smartMerge(localData, cloudData, key);
+                if (mergedSig !== localSig) {
                     const mergedJSON = JSON.stringify(merged);
-
-                    if (mergedJSON !== JSON.stringify(localData)) {
-                        safeWriteLocalStorage(key, mergedJSON);
-                        safeWriteMemoryGlobal(key, merged);
-                        _lastLocalJSON[key] = mergedJSON;
-                        console.log(`⬇️ Batch update applied for ${key}`);
-                        if (typeof refreshUIForKey === 'function') refreshUIForKey(key);
-                    } else {
-                        _lastLocalJSON[key] = mergedJSON;
-                    }
-
-                    if (hasUnsyncedLocalData(merged, cloudData, key)) {
-                        syncToFirebase(key);
-                    }
+                    safeWriteLocalStorage(key, mergedJSON);
+                    safeWriteMemoryGlobal(key, merged);
+                    _lastLocalSig[key] = mergedSig;
+                    console.log(`⬇️ Batch update applied for ${key}`);
+                    if (typeof refreshUIForKey === 'function') refreshUIForKey(key);
+                } else {
+                    _lastLocalSig[key] = mergedSig;
                 }
-            });
 
-            // Handle designs specially
-            const cloudDesigns = cloudBatch['vastra_designs'];
-            if (cloudDesigns && typeof VastraDB !== 'undefined') {
-                let fbData = cloudDesigns;
-                if (!Array.isArray(fbData) && typeof fbData === 'object') fbData = Object.values(fbData);
-                const fbDataStr = JSON.stringify(fbData);
-
-                if (fbDataStr !== _lastCloudJSON['vastra_designs']) {
-                    _lastCloudJSON['vastra_designs'] = fbDataStr;
-                    const localDesigns = await VastraDB.getAll();
-                    const merged = smartMerge(localDesigns, fbData, 'vastra_designs');
-                    const deduped = (typeof window.deduplicateActiveDesigns === 'function')
-                        ? window.deduplicateActiveDesigns(merged)
-                        : { list: merged, changed: false };
-                    // Sort numerically
-                    merged.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' }));
-
-                    if (!areDesignListsEqual(localDesigns, merged) || deduped.changed) {
-                        _suppressFirebaseWrite = true;
-                        try {
-                            await VastraDB.saveAll(merged);
-                        } finally {
-                            _suppressFirebaseWrite = false;
-                        }
-                        console.log(`⬇️ Batch update applied for vastra_designs`);
-                        if (typeof refreshUIForKey === 'function') refreshUIForKey('vastra_designs');
-                        if (deduped.changed) window.syncDesignsToFirebaseManual();
-                    }
+                if (hasUnsyncedLocalData(merged, cloudData, key)) {
+                    syncToFirebase(key);
                 }
             }
         } catch (e) {
@@ -777,8 +775,8 @@ window.forceFullCloudSync = async function () {
     updateSyncStatus('syncing');
     if (typeof showToast === 'function') showToast('Syncing latest data from Cloud... 🔄');
     try {
-        _lastCloudJSON = {};
-        _lastPushedCloudJSON = {};
+        _lastCloudSig = {};
+        _lastPushedCloudSig = {};
         flushPendingSyncs();
         const snapshot = await fbDB.ref('vastra_shared_data').once('value');
         const cloudBatch = snapshot.val() || {};
@@ -792,10 +790,10 @@ window.forceFullCloudSync = async function () {
                 const cloudData = isCollectionSyncKey(key) ? normalizeCollection(rawCloud) : rawCloud;
                 const merged = smartMerge(localData, cloudData, key);
                 const mergedJSON = JSON.stringify(merged);
-                _lastCloudJSON[key] = JSON.stringify(cloudData);
+                _lastCloudSig[key] = computeSyncSignature(cloudData, key);
                 safeWriteLocalStorage(key, mergedJSON);
                 safeWriteMemoryGlobal(key, merged);
-                _lastLocalJSON[key] = mergedJSON;
+                _lastLocalSig[key] = computeSyncSignature(merged, key);
                 if (typeof refreshUIForKey === 'function') refreshUIForKey(key);
                 if (hasUnsyncedLocalData(merged, cloudData, key)) syncToFirebase(key);
             } else if ((Array.isArray(localData) && localData.length > 0) || (!Array.isArray(localData) && Object.keys(localData || {}).length > 0)) {
